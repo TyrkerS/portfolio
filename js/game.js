@@ -60,7 +60,7 @@
     if (st.mode === 'intro') {
       const a = st.t * 0.06;
       fx = world.cx + Math.cos(a) * 60; fy = world.cy - 10 + Math.sin(a * 1.3) * 22;
-    } else { fx = st.x + 0.5; fy = st.y - 2; }
+    } else { fx = st.x + 0.5; fy = st.y - 4; }
     const vw = canvas.width, vh = canvas.height;
     let x = fx * CW - vw / 2, y = fy * CH - vh / 2;
     const ww = W * CW, wh = H * CH;
@@ -287,38 +287,86 @@
     return { x, y: Math.min(y, ty - 1), ty, v: 55 + Math.random() * 25 };
   }
 
-  /* ---------------- personaje (5×6 celdas) ---------------- */
-  const PAL = { h: [0.24, 0.15, 0.09], s: [0.93, 0.72, 0.55], e: [0.1, 0.07, 0.07], c: [0.27, 0.55, 0.9], b: [0.45, 0.3, 0.17], p: [0.17, 0.2, 0.33], f: [0.12, 0.11, 0.11], l: [1, 0.82, 0.4] };
-  const F = {
-    down: [[' ,=, ', ' hhh '], [' (") ', ' ses '], ['/[#]\\', 'scccs'], [' [_]¤', ' cbcl']],
-    up: [[' ,=, ', ' hhh '], [' (#) ', ' hhh '], ['/[#]\\', 'scccs'], ['¤[_] ', 'lcbc ']],
-    right: [[' ,=, ', ' hhh '], [' (·>', ' ses'], [' [#\\', ' cccs'], [' [_]¤', ' cbcl']],
-    left: [[' ,=, ', ' hhh '], ['<·) ', 'ses '], ['/#] ', 'sccc '], ['¤[_] ', 'lcbc ']]
+  /* ---------------- personas: sprites de píxeles (7×16) con medios bloques ---------------- */
+  // Cada celda muestra 2 píxeles: '▀' con color de letra = píxel de arriba y relleno = píxel de abajo.
+  const HEADS = {
+    down: ['..hHh..', '.hHHHh.', '.hSSSh.', '.SESES.', '..sSs..'],
+    up: ['..hHh..', '.hHHHh.', '.hHHHh.', '.hhHhh.', '..sSs..'],
+    right: ['..hHh..', '.hHHHH.', '.hhSSS.', '.hhSSE.', '..sSSs.']
   };
-  const LEGS = {
-    idle: [[' | | ', ' p p '], [' " " ', ' f f ']],
-    a: [[' / | ', ' p p '], ['"  " ', 'f  f ']],
-    b: [[' | \\ ', ' p p '], [' "  "', ' f  f']]
+  const BODIES = {
+    down: ['.CCWCC.', 'aCCWCCa', 'acCCCca', 'acCCCca', 'S.BBB.S'],
+    up: ['.CCCCC.', 'aCKKKCa', 'aCKKKCa', 'acKKKca', 'S.BBB.S'],
+    right: ['..CCC..', '.KCCCC.', '.KCaCC.', '.KCaCC.', '..BBSS.']
   };
+  const LEGS6 = {
+    down: [
+      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '..p.p..', '.FF.FF.'],
+      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '.FF.p..', '....FF.'],
+      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '..p.FF.', '.FF....']
+    ],
+    right: [
+      ['..PPP..', '..PPP..', '..PP...', '..PP...', '..pp...', '..FFF..'],
+      ['..PPP..', '..PPPP.', '.PP..P.', '.P...P.', '.p...p.', 'FF...FF'],
+      ['..PPP..', '..PPP..', '..PP...', '...P...', '..pp...', '..FFF..']
+    ]
+  };
+  const mirror = (rows) => rows.map((r) => r.split('').reverse().join(''));
+  const SPR = {};
+  ['down', 'up', 'right', 'left'].forEach((d) => {
+    const base = d === 'left' ? 'right' : d;
+    SPR[d] = [0, 1, 2].map((f) => {
+      const legs = LEGS6[base === 'up' ? 'down' : base][f];
+      const rows = HEADS[base].concat(BODIES[base], legs);
+      return d === 'left' ? mirror(rows) : rows;
+    });
+  });
+  const LANTERN = { down: [6, 10], up: [6, 10], right: [5, 10], left: [1, 10] };
+  const hexf = (h) => E.rgbf(h);
+  function makePal(o) {
+    const P0 = {
+      H: '#6b3e22', h: '#3e2214', S: '#f2c29c', s: '#c48a64', E: '#1c1620', C: '#e0703a', c: '#a84a26', a: '#c85c30',
+      W: '#f4ead6', K: '#7c5634', B: '#3a2a1c', P: '#34477a', p: '#24315a', F: '#2b1d16', m: '#3a3a40', L: '#ffd27a'
+    };
+    const out = {};
+    Object.keys(P0).forEach((k) => (out[k] = hexf((o && o[k]) || P0[k])));
+    return out;
+  }
+  const PLAYER_PAL = makePal();
+
+  // x,y = celda de los pies (centro). La figura ocupa x-3..x+3, y-7..y.
+  function drawPerson(put, x, y, dir, frame, pal, lantern, glow) {
+    const rows = SPR[dir][frame].slice();
+    if (lantern) {
+      const [lc, lr] = LANTERN[dir];
+      const set = (r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
+      set(lr, lc, 'm'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L'); set(lr + 3, lc, 'm');
+    }
+    const baseY = y + 0.6;
+    for (let cr = 0; cr < 8; cr++) {
+      const top = rows[cr * 2], bot = rows[cr * 2 + 1];
+      for (let c = 0; c < 7; c++) {
+        const a = top[c], b = bot[c];
+        if (a === '.' && b === '.') continue;
+        const isL = a === 'L' || b === 'L';
+        const mode = isL && glow ? 2 : 1;
+        const wx = x - 3 + c, wy = y - 7 + cr;
+        if (a !== '.' && b !== '.') { const ca = pal[a], cb = pal[b]; put(wx, wy, '▀', ca[0], ca[1], ca[2], baseY, mode, cb); }
+        else if (a !== '.') { const ca = pal[a]; put(wx, wy, '▀', ca[0], ca[1], ca[2], baseY, mode); }
+        else { const cb = pal[b]; put(wx, wy, '▄', cb[0], cb[1], cb[2], baseY, mode); }
+      }
+    }
+    // sombra de contacto bajo los pies
+    for (let i = -2; i <= 2; i++) put(x + i, y + 1, '▀', 0.02, 0.03, 0.02, baseY + 0.5, 0);
+  }
   function lanternPos() {
-    const off = st.dir === 'up' || st.dir === 'left' ? -2 : 2;
-    return { x: st.x + off, y: st.y - 2 };
+    const [lc] = LANTERN[st.dir];
+    return { x: st.x - 3 + lc, y: st.y - 1 };
   }
   function drawPlayer(put) {
-    const fr = F[st.dir];
     const walking = st.moving > 0;
-    const legs = walking ? (Math.floor(st.step / 3) % 2 ? LEGS.a : LEGS.b) : LEGS.idle;
-    const rows = fr.concat(legs);
-    const bob = walking && Math.floor(st.step / 3) % 2 ? 0 : 0;
-    const base = st.y + 0.6;
-    rows.forEach(([chars, keys], j) => {
-      for (let i = 0; i < chars.length; i++) {
-        const c = chars[i], key = keys[i];
-        if (c === ' ' || key === ' ' || !key) continue;
-        const col = PAL[key];
-        put(st.x - 2 + i, st.y - 5 + j - bob, c, col[0], col[1], col[2], base, key === 'l' ? 2 : 1);
-      }
-    });
+    const frame = walking ? 1 + (Math.floor(st.step / 3) % 2) : 0;
+    drawPerson(put, st.x, st.y, st.dir, frame, PLAYER_PAL, true, st.night > 0.4);
   }
 
   /* ---------------- render ---------------- */
@@ -338,7 +386,7 @@
     }
     if (st.mode !== 'intro' && night > 0.02) {
       const lp = lanternPos();
-      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 30, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
+      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 32, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
     }
     if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
@@ -429,7 +477,7 @@
       const nm = (P.name || '').split(' ')[0];
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
-      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 6.6) * CH - oy);
+      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.8) * CH - oy);
       if (st.near) {
         const [cx, cy] = st.near.cells[0];
         const text = st.near.title.toUpperCase();
