@@ -44,8 +44,14 @@
     path: [], keys: [], run: false, cam: { x: 0, y: 0 }, mode: 'intro', t: 0,
     lastDoor: -1, arrive: null, near: null, nearB: null, hint: '', moved: false,
     bytes: store.get('pf_bytes', []), fish: store.get('pf_fish', []), visited: store.get('pf_visited', []),
-    rain: store.get('pf_rain', true), labels: [], panel: null, panelProject: -1
+    rain: store.get('pf_rain', true), labels: [], panel: null, panelProject: -1,
+    nightT: 1, night: 1
   };
+  {
+    const hr = new Date().getHours();
+    st.nightT = st.night = store.get('pf_night', hr >= 20 || hr < 8 ? 1 : 0);
+  }
+  const AMB_N = [0.62, 0.7, 0.95], AMB_D = [1.08, 1.03, 0.9];
   const particles = [];
   window.__game = { st, world };
 
@@ -201,6 +207,8 @@
   /* ---------------- actualización ---------------- */
   function update(dt) {
     st.t += dt;
+    st.night += clamp(st.nightT - st.night, -dt * 0.7, dt * 0.7);
+    document.body.classList.toggle('day', st.night < 0.5);
     if (st.mode === 'play') {
       st.cool -= dt; st.moving = Math.max(0, st.moving - dt);
       if (st.cool <= 0) {
@@ -319,28 +327,31 @@
     const t = st.t, vw = canvas.width, vh = canvas.height;
     const vx0 = st.cam.x / CW - 30, vx1 = (st.cam.x + vw) / CW + 30, vy0 = st.cam.y / CH - 16, vy1 = (st.cam.y + vh) / CH + 16;
     lightsFrame.length = 0;
+    const night = st.night;
     for (const L of world.lights) {
+      if (night < 0.02) break;
       if (L.x < vx0 || L.x > vx1 || L.y < vy0 || L.y > vy1) continue;
       let i = L.i;
       if (L.kind === 1) i *= 0.9 + Math.sin(t * 8 + L.ph) * 0.06 + Math.sin(t * 13.7 + L.ph * 2) * 0.04;
       else if (L.kind === 2) i *= (t % 1.4) < 0.7 ? 1 : 0.1;
-      lightsFrame.push({ x: L.x, y: L.y, r: L.r, c: L.c, i });
+      lightsFrame.push({ x: L.x, y: L.y, r: L.r, c: L.c, i: i * night });
     }
-    if (st.mode !== 'intro') {
+    if (st.mode !== 'intro' && night > 0.02) {
       const lp = lanternPos();
-      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 30, c: [1, 0.72, 0.38], i: 1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03 });
+      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 30, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
     }
-    for (const f of fireflies) {
+    if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
       const pulse = Math.max(0, Math.sin(t * 1.7 + f.ph * 3));
-      if (pulse > 0.05) lightsFrame.push({ x: f.x, y: f.y, r: 7, c: [0.75, 1, 0.35], i: pulse * 0.7 });
+      if (pulse > 0.05) lightsFrame.push({ x: f.x, y: f.y, r: 7, c: [0.75, 1, 0.35], i: pulse * 0.7 * night });
     }
     for (const b of world.bytes) {
       if (st.bytes.indexOf(b.id) >= 0 || b.x < vx0 || b.x > vx1 || b.y < vy0 || b.y > vy1) continue;
-      lightsFrame.push({ x: b.x + 0.5, y: b.y + 0.5, r: 12, c: [0.3, 0.95, 1], i: 0.8 + Math.sin(t * 3 + b.id) * 0.3 });
+      lightsFrame.push({ x: b.x + 0.5, y: b.y + 0.5, r: 12, c: [0.3, 0.95, 1], i: (0.8 + Math.sin(t * 3 + b.id) * 0.3) * night });
     }
     for (const p of particles) if (p.spark && p.life > 0.3) lightsFrame.push({ x: p.x, y: p.y, r: 4, c: [1, 0.55, 0.2], i: p.life / p.max });
 
+    const amb = AMB_N.map((v, i) => v * night + AMB_D[i] * (1 - night));
     const view = R.frame(ctx, st.cam.x, st.cam.y, vw, vh, t, lightsFrame, (put) => {
       // agua: reflejos de la lluvia, corcho de pesca
       if (world.pier) {
@@ -352,12 +363,12 @@
         put(b.x, b.y, '◆', 0.4, 1, 1, undefined, 2);
         if (Math.sin(t * 4 + b.id) > 0.85) put(b.x + 1, b.y - 1, '+', 0.6, 1, 1, undefined, 2);
       }
-      for (const f of fireflies) {
+      if (night > 0.3) for (const f of fireflies) {
         const pulse = Math.sin(t * 1.7 + f.ph * 3);
         if (pulse > 0.05) put(Math.floor(f.x), Math.floor(f.y), pulse > 0.6 ? '*' : '.', 0.8 * pulse + 0.2, 1 * pulse, 0.3 * pulse, undefined, 2);
       }
       // polillas alrededor de las farolas
-      for (const l of world.lamps) {
+      if (night > 0.5) for (const l of world.lamps) {
         if (l.x < vx0 || l.x > vx1 || l.y < vy0 || l.y > vy1) continue;
         for (let m = 0; m < 2; m++) {
           const a = t * (3 + m) + l.x * 0.3 + m * 2;
@@ -380,7 +391,7 @@
         put(Math.floor(d.x), Math.floor(d.y), '/', 0.5, 0.6, 0.8, undefined, 1);
         put(Math.floor(d.x) + 1, Math.floor(d.y) - 1, '/', 0.35, 0.42, 0.6, undefined, 1);
       }
-    });
+    }, { ambient: amb, night });
     drawOverlay(view);
   }
 
@@ -487,6 +498,7 @@
     if (kk === 'q') openQuick();
     if (kk === 'm') $('#mapbox').classList.toggle('hidden');
     if (kk === 'r') toggleRain();
+    if (kk === 'n') toggleNight();
     if (k === '+' || k === '=') setZoom(zoom * 1.15);
     if (k === '-' || k === '_') setZoom(zoom / 1.15);
   });
@@ -524,6 +536,12 @@
     toast(st.rain ? '☂ Lluvia activada' : '☀ Lluvia desactivada', 1400);
   }
   $('#btn-rain').onclick = toggleRain;
+  function toggleNight() {
+    st.nightT = st.nightT > 0.5 ? 0 : 1; store.set('pf_night', st.nightT);
+    $('#btn-night').textContent = st.nightT > 0.5 ? '☾' : '☀';
+    toast(st.nightT > 0.5 ? '☾ Se hace de noche…' : '☀ Amanece', 1400);
+  }
+  $('#btn-night').onclick = toggleNight;
 
   /* ---------------- toasts ---------------- */
   let toastT = 0;
@@ -720,7 +738,7 @@
         <li>Ordenador: flechas o WASD (también en diagonal), <b>Shift</b> para correr, <b>E</b> para interactuar, clic para ir a un sitio, rueda para hacer zoom.</li>
         <li>Móvil: toca cualquier punto del mapa o un edificio y el personaje irá solo.</li>
         <li><b>Q</b> o el botón ⚡ abre la vista rápida con todo en una página.</li>
-        <li><b>M</b> muestra el minimapa · <b>R</b> activa o quita la lluvia.</li>
+        <li><b>M</b> muestra el minimapa · <b>R</b> activa o quita la lluvia · <b>N</b> cambia entre día y noche.</li>
       </ul>
       <h3>SECRETOS</h3>
       <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> brillando por el mapa y un muelle donde se pica bastante. Sin prisa 🙂</p>`, 'sign');
@@ -958,6 +976,7 @@
     $('#btn-play').onclick = () => startGame();
     $('#btn-fast').onclick = openQuick;
     $('#btn-rain').classList.toggle('off', !st.rain);
+    $('#btn-night').textContent = st.nightT > 0.5 ? '☾' : '☀';
     $('#intro-tag').textContent = (P.tagline ? P.tagline + ' · ' : '') + PROJ.length + ' proyectos';
     $('#intro-help').innerHTML = isMobile
       ? 'Toca el mapa para moverte · cada edificio es un proyecto'

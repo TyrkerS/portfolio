@@ -21,6 +21,8 @@
       this.bloom2 = document.createElement('canvas');
       this.glyCv = document.createElement('canvas');
       this.ambient = [0.62, 0.7, 0.95];
+      this.cloudN = E.makeNoise(4242);
+      this.fills = [];
     }
     setCell(cw, ch) {
       this.cw = cw; this.ch = ch;
@@ -60,7 +62,20 @@
       const n = cols * rows;
       const LR = this.LR, LG = this.LG, LB = this.LB, CI = this.CI, Z = this.Z;
       const amb = (opts && opts.ambient) || this.ambient;
+      const night = opts && opts.night !== undefined ? opts.night : 1, day = 1 - night;
       LR.fill(amb[0]); LG.fill(amb[1]); LB.fill(amb[2]);
+      // de día: sombras de nubes que se desplazan sobre el paisaje
+      if (day > 0.02) {
+        const cn = this.cloudN, k = day * 0.38;
+        for (let j = 0; j < rows; j += 2)
+          for (let i = 0; i < cols; i += 2) {
+            const c = cn((gx0 + i) * 0.011 - t * 0.018, (gy0 + j) * 0.02 - t * 0.006, 2);
+            const f = 1 - k * Math.min(1, Math.max(0, (c - 0.56) * 7));
+            if (f > 0.999) continue;
+            for (let jj = j; jj < j + 2 && jj < rows; jj++)
+              for (let ii = i; ii < i + 2 && ii < cols; ii++) { const p = jj * cols + ii; LR[p] *= f; LG[p] *= f; LB[p] *= f; }
+          }
+      }
 
       // luces puntuales
       for (const L of lights) {
@@ -87,6 +102,10 @@
       const WATER = E.MAT.WATER, TALL = E.MAT.TALL, LEAF = E.MAT.LEAF, PINE = E.MAT.PINE, PINK = E.MAT.PINK, AUT = E.MAT.AUTUMN;
       const windIdx = [this.atlas.idx('/'), this.atlas.idx('|'), this.atlas.idx('\\'), this.atlas.idx('!')];
       const blink = (t % 1.4) < 0.7;
+      // cuánto emite cada tipo de día (0 = nada) → 1:genérico 2:ventana 3:led 4:baliza 5:neón 6:pulso
+      const emDay = [0, 0.15, 0, 0.7, 0.8, 0.3, 0.35];
+      const glint = this.atlas.idx('*'), glint2 = this.atlas.idx('+');
+      const gb = 1.55 * night + 1.12 * day, bgk = 70 * night + 175 * day, bloomY = night > 0.5;
 
       for (let j = 0; j < rows; j++) {
         const wy = gy0 + j;
@@ -107,7 +126,10 @@
               else if (et === 4) f = blink ? 1 : 0.08; // baliza
               else if (et === 5) f = Math.random() < 0.015 ? 0.2 : 0.95; // neón
               else if (et === 6) f = 0.55 + Math.sin(t * 2.4 + wx) * 0.45; // pulso
+              f *= night + day * emDay[et];
               er = emR[k] / 255 * f; eg = emG[k] / 255 * f; eb = emB[k] / 255 * f;
+              // de día las ventanas reflejan el cielo
+              if (et === 2 && day > 0.05) { m = E.MAT.GLASSC; a = a * (1 - day) + day * (0.35 + ((wx + wy * 2) % 7 === 0 ? 0.4 : 0) + (wy % 3) * 0.06); }
             }
           }
           if (m === WATER) {
@@ -123,29 +145,34 @@
           let b = (M.lo[2] + M.d[2] * a) * lb + eb;
           const Y = 0.3 * r + 0.59 * g + 0.11 * b;
           let c;
-          if (code) c = Y > 0.03 ? this.ci(code) : 0;
+          if (m === WATER && day > 0.3 && E.hash2(wx, wy, Math.floor(t * 2.5 + wx * 0.1)) > 0.993) {
+            c = E.hash2(wx, wy, 3) < 0.5 ? glint : glint2; r = g = b = 1.1 * day; er = eg = eb = 0;
+          } else if (code) c = Y > 0.03 ? this.ci(code) : 0;
           else {
             const rp = ramps[m], idx = Math.min(rp.length - 1, Math.floor(Math.min(0.999, Y * 1.25) * rp.length));
             c = rp[idx];
             if (m === TALL && c) c = windIdx[(Math.floor(Math.sin(t * 2.2 + wx * 0.18 - wy * 0.05) * 1.6 + 1.6 + (wx * 7 + wy) % 2)) % 4];
           }
           CI[p] = c; Z[p] = z;
-          const gb = 1.55;
           col[q] = Math.min(255, r * 255 * gb); col[q + 1] = Math.min(255, g * 255 * gb); col[q + 2] = Math.min(255, b * 255 * gb); col[q + 3] = 255;
-          bg[q] = Math.min(255, r * 70 + er * 60); bg[q + 1] = Math.min(255, g * 70 + eg * 60); bg[q + 2] = Math.min(255, b * 70 + eb * 60); bg[q + 3] = 255;
-          const bm = er + eg + eb > 0 ? 1 : Y > 0.75 ? (Y - 0.75) * 2 : 0;
+          bg[q] = Math.min(255, r * bgk + er * 60); bg[q + 1] = Math.min(255, g * bgk + eg * 60); bg[q + 2] = Math.min(255, b * bgk + eb * 60); bg[q + 3] = 255;
+          const bm = er + eg + eb > 0 ? 1 : bloomY && Y > 0.75 ? (Y - 0.75) * 2 : 0;
           bl[q] = Math.min(255, (r * bm + er) * 200); bl[q + 1] = Math.min(255, (g * bm + eg) * 200); bl[q + 2] = Math.min(255, (b * bm + eb) * 200); bl[q + 3] = 255;
         }
       }
 
       // elementos dinámicos (personaje, partículas, agua, lluvia…)
-      const self = this;
-      const put = function (wx, wy, ch, r, g, b, baseY, mode) {
+      const self = this, fills = this.fills;
+      fills.length = 0;
+      // fill: color de fondo sólido de la celda (para sprites nítidos)
+      const put = function (wx, wy, ch, r, g, b, baseY, mode, fill) {
         const i = wx - gx0, j = wy - gy0;
         if (i < 0 || j < 0 || i >= cols || j >= rows) return;
         const p = j * cols + i;
         if (baseY !== undefined && Z[p] > baseY) return;
-        if (mode === 1) { r *= Math.max(0.35, self.LR[p]); g *= Math.max(0.35, self.LG[p]); b *= Math.max(0.4, self.LB[p]); }
+        let lr = 1, lg = 1, lb = 1;
+        if (mode === 1) { lr = Math.max(0.35, LR[p]); lg = Math.max(0.35, LG[p]); lb = Math.max(0.4, LB[p]); r *= lr; g *= lg; b *= lb; }
+        if (fill) fills.push(i, j, Math.min(255, fill[0] * lr * 255) | 0, Math.min(255, fill[1] * lg * 255) | 0, Math.min(255, fill[2] * lb * 255) | 0);
         CI[p] = self.atlas.idx(ch);
         const q = p * 4;
         col[q] = Math.min(255, r * 255); col[q + 1] = Math.min(255, g * 255); col[q + 2] = Math.min(255, b * 255);
@@ -162,6 +189,10 @@
       ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(this.bgCv, 0, 0, cols, rows, offX, offY, PW, PH);
+      for (let f = 0; f < fills.length; f += 5) {
+        ctx.fillStyle = `rgb(${fills[f + 2]},${fills[f + 3]},${fills[f + 4]})`;
+        ctx.fillRect(offX + fills[f] * cw, offY + fills[f + 1] * chh, cw, chh);
+      }
 
       const g = this.gly, at = this.atlas, sx = at.sx, sy = at.sy, acv = at.cv;
       g.globalCompositeOperation = 'source-over';
@@ -179,15 +210,15 @@
       ctx.drawImage(this.glyCv, offX, offY);
 
       // bloom: halo suave alrededor de luces y emisores
-      if (!opts || opts.bloom !== false) {
+      if ((!opts || opts.bloom !== false) && night > 0.03) {
         const b2 = this.bloom2, bc = b2.getContext('2d');
         bc.imageSmoothingEnabled = true;
         bc.clearRect(0, 0, b2.width, b2.height);
         bc.drawImage(this.bloomCv, 0, 0, cols, rows, 0, 0, b2.width, b2.height);
         ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.5;
+        ctx.globalAlpha = 0.5 * night;
         ctx.drawImage(this.bloomCv, 0, 0, cols, rows, offX, offY, PW, PH);
-        ctx.globalAlpha = 0.7;
+        ctx.globalAlpha = 0.7 * night;
         ctx.drawImage(b2, 0, 0, b2.width, b2.height, offX, offY, b2.width * 4 * cw, b2.height * 4 * chh);
         ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
       }

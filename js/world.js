@@ -673,6 +673,11 @@
     }
 
     const shadows = [];
+    // la copa de un árbol no puede tapar edificios, caminos ni la plaza
+    const canopyFree = (x, y, hw, top) => {
+      for (let j = y - top; j <= y; j += 2) for (let i = x - hw; i <= x + hw; i += 2) if (inb(i, j) && reserve[idx(i, j)]) return false;
+      return true;
+    };
     const treeRng = E.mulberry32(seed + 5);
     // bosque denso
     for (let y = 2; y < H + 18; y += 3)
@@ -682,6 +687,7 @@
         if (inside && !forest[idx(jx, jy)]) continue;
         if (treeRng() < 0.25) continue;
         const r = treeRng(), sr = E.mulberry32((jx * 977 + jy * 131) | 0);
+        if (inside && !canopyFree(jx, jy, r < 0.45 ? 8 : 14, r < 0.45 ? 24 : 18)) continue;
         if (r < 0.45) stampList.push({ y: jy, fn: () => shadows.push(pineTree(jx, jy, 12 + Math.floor(sr() * 10), sr)) });
         else stampList.push({ y: jy, fn: () => shadows.push(roundTree(jx, jy, 6 + sr() * 6, r < 0.9 ? 'green' : 'autumn', sr)) });
       }
@@ -701,6 +707,7 @@
       const x = 10 + Math.floor(rng() * (W - 20)), y = 20 + Math.floor(rng() * (H - 26));
       if (!freeOk(x, y, 3, 2) || used[idx(x, y)]) continue;
       const kind = rng(), sr = E.mulberry32((x * 31 + y * 7) | 0);
+      if (!canopyFree(x, y, 14, 22)) continue;
       const near = Math.hypot(x - cx, (y - cy) * 1.8) < 110;
       markUsed(x, y, 12, 6);
       if (kind < 0.3) stampList.push({ y, fn: () => shadows.push(pineTree(x, y, 12 + Math.floor(sr() * 9), sr)) });

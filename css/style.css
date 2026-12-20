@@ -24,6 +24,9 @@ button, a { font-family: inherit; }
 #world { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: pointer; background: #000; }
 #btn-rain.off { opacity: .45; text-decoration: line-through; }
 #vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%); }
+body.day #vignette { opacity: .35; }
+body.day #scanlines { opacity: 0; }
+#vignette, #scanlines { transition: opacity 1.5s; }
 #scanlines { position: fixed; inset: 0; pointer-events: none; opacity: 0.1; mix-blend-mode: multiply;
   background: repeating-linear-gradient(to bottom, transparent 0, transparent 2px, rgba(0, 0, 0, 0.55) 3px, transparent 4px); }
 
