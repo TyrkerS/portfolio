@@ -198,7 +198,8 @@ pre.fish { margin: 0; color: #9ad; font-size: 14px; line-height: 1.15; white-spa
   .who .role { font-size: 11px; }
   .btn, .btn-primary { padding: 7px 9px; font-size: 13px; }
   #hud { flex-direction: column; align-items: stretch; }
-  .actions { justify-content: flex-start; }
+  .actions { justify-content: flex-start; gap: 4px; flex-wrap: nowrap; }
+  .actions .btn, .actions .btn-primary { padding: 6px 8px; min-width: 0; }
   #stats { top: auto; bottom: calc(64px + var(--safe-b)); font-size: 11px; }
   #hint { font-size: 12px; bottom: calc(12px + var(--safe-b)); left: 10px; right: 64px; transform: none; max-width: none; }
   #mapbox { bottom: calc(62px + var(--safe-b)); }
@@ -223,3 +224,4 @@ pre.fish { margin: 0; color: #9ad; font-size: 14px; line-height: 1.15; white-spa
 .bug-grid .mon:active { transform: scale(.96); }
 .bug-grid pre { margin: 0; font-size: clamp(10px, 3vw, 17px); line-height: 1.1; }
 #btn-pix.on { color: #ffb454; border-color: #ffb454; }
+@media (max-width: 420px) { #btn-quick .lbl { display: none; } }
