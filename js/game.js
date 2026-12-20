@@ -786,7 +786,7 @@
     $('#panel-body').innerHTML = html;
     $('#panel-body').scrollTop = 0;
     $('#panel').classList.remove('hidden');
-    if (!GAMES[kind]) $('#toast').classList.remove('show');
+    $('#toast').classList.remove('show');
     st.mode = 'panel'; st.panel = kind || 'generic'; st.keys = []; st.path.length = 0;
   }
   function closePanel() {
@@ -1026,7 +1026,7 @@
     { n: 'Kraken Legacy', w: 4, z: 3, sz: [300, 900], r: 5, art: ['     ___', '   /(o o)\\', '  ( (   ) )', '  /\\/\\ /\\/\\', '  COBOL·1987'], d: 'Nadie se atreve a tocarlo. Funciona.' }
   ];
   const fishRec = store.get('pf_fishrec', {});
-  const FS = { state: 'idle', t0: 0, wait: 0, fish: null, pos: 0, res: null, jump: 0, scr: new Scr(48, 16), tipBend: 0 };
+  const FS = { state: 'idle', t0: 0, wait: 0, fish: null, pos: 0, res: null, jump: 0, scr: new Scr(50, 19), tipBend: 0 };
   function openFishing() {
     showPanel('Muelle de pesca', `
       <div class="game">
@@ -1046,7 +1046,7 @@
   function fishCollection() {
     $('#fish-col').innerHTML = FISH.map((f) => {
       const got = st.fish.indexOf(f.n) >= 0;
-      return `<span class="chip" style="${got ? '' : 'opacity:.3'}">${got ? `${esc(f.n)} · ${fishRec[f.n] || '?'} cm ${'★'.repeat(f.r)}` : '???'}</span>`;
+      return `<span class="chip" style="${got ? '' : 'opacity:.3'}">${got ? `${esc(f.n)}${fishRec[f.n] ? ' · ' + fishRec[f.n] + ' cm' : ''} ${'★'.repeat(f.r)}` : '???'}</span>`;
     }).join('');
     $('#fish-n').textContent = st.fish.length;
   }
@@ -1088,7 +1088,7 @@
     tick(dt, now) {
       const S = FS.scr, night = isNight();
       S.clear();
-      const W2 = S.w, WATER = 7;
+      const W2 = S.w, WATER = 11;
       if (FS.state === 'cast' && now > FS.wait) { FS.state = 'bite'; FS.t0 = now; $('#fish-act').innerHTML = '❗ ¡RECOGER! <span class="lbl">[E]</span>'; }
       if (FS.state === 'bite' && now - FS.t0 > 3.2) {
         FS.state = 'done';
@@ -1097,20 +1097,23 @@
       }
       // cielo
       if (night) {
-        for (let i = 0; i < 26; i++) { const x = (i * 37) % W2, y = (i * 7) % 5; if (Math.sin(now * 2 + i) > -0.3) S.set(x, y, i % 4 ? '.' : '*', '#cfd8ff'); }
-        S.art(39, 0, [' ,-.', '(  (', " `-'"], '#fff3c0');
+        for (let i = 0; i < 30; i++) { const x = (i * 37) % W2, y = (i * 7) % 7; if (Math.sin(now * 2 + i) > -0.3) S.set(x, y, i % 4 ? '.' : '*', '#cfd8ff'); }
+        S.art(41, 1, [' ,-.', '(  (', " `-'"], '#fff3c0');
       } else {
-        S.art(38, 0, ['\\ | /', '- O -', '/ | \\'], '#ffd84a');
+        S.art(40, 1, ['\\ | /', '- O -', '/ | \\'], '#ffd84a');
         const cx1 = ((now * 1.5) % (W2 + 12)) - 8, cx2 = ((now * 0.9 + 25) % (W2 + 12)) - 8;
         S.art(cx1, 1, [' .--. ', '(____)'], '#eef4ff'); S.art(cx2, 0, ['  .-.  ', '(___)_)'], '#d8e4f4');
       }
-      // orilla lejana
+      // orilla lejana (detrás del agua, a la derecha del muelle)
       const shore = night ? '#1f4a2a' : '#3d8a46';
-      for (let x = 0; x < W2; x++) {
+      for (let x = 16; x < W2; x++) {
         const h = Math.sin(x * 0.7) + Math.sin(x * 0.23 + 1);
-        S.set(x, 5, h > 0.6 ? '^' : h > -0.2 ? 'A' : '♣', shore);
-        S.set(x, 6, x % 3 ? '"' : ',', night ? '#173820' : '#2f6e38');
+        if (h > 0.9) S.set(x, WATER - 3, '^', shore);
+        S.set(x, WATER - 2, h > 0.6 ? '^' : h > -0.2 ? 'A' : '♣', shore);
+        S.set(x, WATER - 1, x % 3 ? '"' : ',', night ? '#173820' : '#2f6e38');
       }
+      if (!night) for (const hx of [24, 41]) S.art(hx, WATER - 4, [' _^_', '|▫ |'], ['#c0604a', '#d8c8a8']);
+      else for (const hx of [24, 41]) S.art(hx, WATER - 4, [' _^_', '|▪ |'], ['#5a3a3a', '#8a7a6a']), S.set(hx + 2, WATER - 3, '▫', '#ffd27a');
       // agua animada
       for (let y = WATER; y < S.h; y++)
         for (let x = 0; x < W2; x++) {
@@ -1119,46 +1122,47 @@
           const col = night ? (deep < 0.3 ? '#3a5a9a' : '#22345e') : (deep < 0.3 ? '#5aa8e6' : deep < 0.6 ? '#3a7cc0' : '#24558e');
           S.set(x, y, v > 1.2 ? '≈' : v > 0.3 ? '~' : v > -0.6 ? '-' : ' ', col);
         }
-      // reflejo del sol / luna
-      for (let y = WATER; y < WATER + 5; y++) if (Math.sin(now * 5 + y * 2) > -0.2) S.text(40 + Math.round(Math.sin(now * 3 + y) * 1.2), y, '==', night ? '#fff3c0' : '#ffe68a');
-      // algas y peces del fondo
-      for (const x of [16, 23, 34, 44]) { const s = Math.sin(now * 1.5 + x) > 0; S.set(x, S.h - 1, s ? ')' : '(', '#3a9a4a'); S.set(x + (s ? 1 : 0), S.h - 2, s ? '(' : ')', '#2f7e3e'); }
+      for (let y = WATER; y < WATER + 5; y++) if (Math.sin(now * 5 + y * 2) > -0.2) S.text(41 + Math.round(Math.sin(now * 3 + y) * 1.2), y, '==', night ? '#fff3c0' : '#ffe68a');
+      for (const x of [17, 24, 35, 45]) { const s = Math.sin(now * 1.5 + x) > 0; S.set(x, S.h - 1, s ? ')' : '(', '#3a9a4a'); S.set(x + (s ? 1 : 0), S.h - 2, s ? '(' : ')', '#2f7e3e'); }
       const ax = ((now * 3) % (W2 + 10)) - 5;
-      S.text(W2 - ax, 14, '<><', night ? '#4a6a9a' : '#2a5a8a');
+      S.text(W2 - ax, S.h - 3, '<><', night ? '#4a6a9a' : '#2a5a8a');
       // muelle
-      for (let x = 0; x < 14; x++) S.set(x, 8, '=', '#b07c4c');
-      for (let x = 0; x < 14; x++) S.set(x, 7, x % 4 === 0 ? '╥' : '_', '#8a5a34');
-      for (const x of [1, 6, 11]) for (let y = 9; y < S.h; y++) S.set(x, y, '║', '#6a4426');
-      // pescador (mismo aspecto que el personaje)
-      const C = { H: '#6b3e22', S: '#f2c29c', E: '#1c1620', J: '#e0703a', W: '#f4ead6', P: '#34477a', F: '#2b1d16' };
-      S.text(8, 3, '.~~.', C.H); S.text(8, 4, '(', C.S); S.set(9, 4, '~', C.H); S.set(10, 4, 'o', C.E); S.set(11, 4, '>', C.S);
-      S.text(7, 5, '/[', C.J); S.set(9, 5, '#', C.W); S.text(10, 5, ']', C.J); S.set(11, 5, '\\', C.J); S.set(12, 5, 'o', C.S);
-      S.text(8, 6, '[=]', '#3a2a1c'); S.text(8, 7, '_', C.P);
-      S.text(9, 8, '\\\\', C.P); S.text(10, 9, '\\\\', C.P); S.text(11, 10, '"', C.F); S.set(12, 10, '"', C.F);
+      for (let x = 0; x < 14; x++) { S.set(x, WATER, '=', '#c08a56'); S.set(x, WATER - 1, x % 4 === 0 ? '╥' : ' ', '#8a5a34'); }
+      for (const x of [1, 6, 11]) for (let y = WATER + 1; y < S.h; y++) S.set(x, y, '║', '#6a4426');
+      S.art(0, WATER - 2, ['[==]'], '#7a5a3a'); S.set(2, WATER - 3, 'c', '#d8d8d8');
+      // pescador sentado en el borde del muelle (mismo aspecto que el personaje)
+      const C = { H: '#f09850', S: '#ffcca0', E: '#ffffff', J: '#ff8442', W: '#fff4de', P: '#6a8af0', F: '#9a6a4a' };
+      const fx0 = 8, fy0 = WATER - 5;
+      S.text(fx0, fy0, ',##,', C.H);
+      S.set(fx0, fy0 + 1, '(', C.S); S.set(fx0 + 1, fy0 + 1, '#', C.H); S.set(fx0 + 2, fy0 + 1, 'o', C.E); S.set(fx0 + 3, fy0 + 1, '>', C.S);
+      S.text(fx0 - 1, fy0 + 2, '/[', C.J); S.set(fx0 + 1, fy0 + 2, '#', C.W); S.set(fx0 + 2, fy0 + 2, ']', C.J); S.set(fx0 + 3, fy0 + 2, '\\', C.J); S.set(fx0 + 4, fy0 + 2, 'o', C.S);
+      S.text(fx0, fy0 + 3, '[=]', '#b08a5a');
+      S.text(fx0, fy0 + 4, '[__', C.P); S.set(fx0 + 3, fy0 + 4, '\\', C.P);
+      const kick = Math.sin(now * 2) > 0.6 ? 1 : 0;
+      S.set(fx0 + 4, fy0 + 5, '\\', C.P); S.set(fx0 + 4 + kick, fy0 + 6, '"', C.F);
       // caña
       const cast = FS.state === 'cast' || FS.state === 'bite';
       const bite = FS.state === 'bite';
       const bend = bite ? 2 + Math.round(Math.sin(now * 25)) : 0;
       const rod = [];
-      for (let i = 1; i <= 8; i++) rod.push([12 + i, 5 - Math.round(i * (bite ? 0.35 : 0.55)) + (i > 5 ? Math.round((i - 5) * bend * 0.4) : 0)]);
-      rod.forEach(([x, y], i) => S.set(x, y, i > 5 && bite ? '~' : '/', '#c9a16a'));
+      for (let i = 1; i <= 9; i++) rod.push([fx0 + 4 + i, fy0 + 2 - Math.round(i * (bite ? 0.35 : 0.6)) + (i > 6 ? Math.round((i - 6) * bend * 0.4) : 0)]);
+      rod.forEach(([x, y], i) => S.set(x, y, i > 6 && bite ? '~' : '/', '#e0b47a'));
       const [tx, ty] = rod[rod.length - 1];
-      S.set(tx + 1, ty, '.', '#c9a16a');
+      S.set(tx + 1, ty, '.', '#e0b47a');
       // sedal y corcho
-      const bx = 30, by = bite ? WATER + 2 + (Math.sin(now * 20) > 0 ? 1 : 0) : WATER + (Math.sin(now * 2.2) > 0.5 ? 1 : 0);
+      const bx = 31, by = bite ? WATER + 1 + (Math.sin(now * 20) > 0 ? 1 : 0) : WATER + (Math.sin(now * 2.2) > 0.5 ? 1 : 0);
       if (cast) {
         const steps = bx - tx;
         for (let i = 1; i < steps; i++) { const p = i / steps; S.set(tx + i, ty + (by - ty) * p * p, '.', '#d8d8d8'); }
         S.set(bx, by, bite ? '◉' : 'o', '#ff5a4a');
         if (bite) {
-          S.set(bx, by - 3, '!', '#ffe14a'); S.set(bx + 1, by - 3, '!', '#ffe14a');
+          S.text(bx, by - 3, '!!', '#ffe14a');
           const rr = ((now - FS.t0) * 6) % 5;
           S.set(bx - 1 - rr, WATER, '(', '#bfe4ff'); S.set(bx + 1 + rr, WATER, ')', '#bfe4ff');
         } else {
-          // un pez se acerca al corcho
           const p = clamp((now - FS.t0) / Math.max(0.1, FS.wait - FS.t0), 0, 1);
-          const fx = W2 - 2 - p * (W2 - 2 - bx - 2);
-          S.text(fx, 12 - Math.round(p * 2), '<><', night ? '#5a7ab0' : '#1e4a7a');
+          const fxx = W2 - 2 - p * (W2 - 2 - bx - 2);
+          S.text(fxx, S.h - 4 + Math.round(-p * 2), '<><', night ? '#7a9ad0' : '#123a6a');
         }
       } else if (FS.state === 'idle' || FS.state === 'done') {
         S.set(tx + 1, ty + 1, '¦', '#d8d8d8'); S.set(tx + 1, ty + 2, 'o', '#ff5a4a');
@@ -1166,9 +1170,9 @@
       // salto del pez al pescarlo
       if (FS.state === 'jump') {
         const p = (now - FS.jump) / 1.1;
-        const x = bx + (12 - bx) * p, y = WATER - Math.sin(p * Math.PI) * 6;
+        const x = bx + (fx0 + 5 - bx) * p, y = WATER - Math.sin(p * Math.PI) * 7;
         S.text(x - 1, y, FS.res.f.r >= 4 ? '<°)))><' : '<°><', '#ffd84a');
-        for (let i = 0; i < 4; i++) S.set(bx - 2 + i * 1.5, WATER - (p * 6 * (i % 2 ? 1 : 0.6)) % 3, i % 2 ? '*' : "'", '#bfe4ff');
+        for (let i = 0; i < 4; i++) S.set(bx - 2 + i * 1.5, WATER - 1 - ((p * 6 * (i % 2 ? 1 : 0.6)) % 3), i % 2 ? '*' : "'", '#bfe4ff');
         if (p >= 1) { FS.state = 'done'; fishResult(); }
       }
       $('#fish-scene').innerHTML = S.html();
@@ -1298,7 +1302,7 @@
   }
   function runJump() {
     if (RN.state !== 'play') { RN.state = 'play'; RN.obs = []; RN.dist = 0; RN.speed = 18; RN.spawn = 1; RN.y = 0; RN.vy = 0; RN.coffee = 0; return; }
-    if (RN.y <= 0.01) RN.vy = 17;
+    if (RN.y <= 0.01) RN.vy = 21;
   }
   GAMES.runner = {
     key(k) { if (k === ' ' || k === 'ArrowUp' || k === 'w' || k === 'W' || k === 'e' || k === 'E' || k === 'Enter') { runJump(); return true; } return false; },
@@ -1545,5 +1549,5 @@
     if (i >= 0) { startGame(true); openProject(i); }
   }
   requestAnimationFrame(frame);
-  Object.assign(window.__game, { openProject, openAbout, openFishing, openBugs, openRunner, openQuick, teleport, setPixel });
+  Object.assign(window.__game, { openProject, openAbout, openFishing, openBugs, openRunner, openQuick, teleport, setPixel, FS, BG, RN, fishAction });
 })();

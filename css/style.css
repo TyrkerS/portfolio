@@ -221,5 +221,5 @@ pre.fish { margin: 0; color: #9ad; font-size: 14px; line-height: 1.15; white-spa
 .bug-grid .mon { background: #050b0e; border: 1px solid #1c2a30; padding: 4px 6px; cursor: pointer; font: inherit; color: inherit; }
 .bug-grid .mon:hover { border-color: #3dff7a; }
 .bug-grid .mon:active { transform: scale(.96); }
-.bug-grid pre { margin: 0; font-size: clamp(9px, 2.6vw, 13px); line-height: 1.1; }
+.bug-grid pre { margin: 0; font-size: clamp(10px, 3vw, 17px); line-height: 1.1; }
 #btn-pix.on { color: #ffb454; border-color: #ffb454; }
