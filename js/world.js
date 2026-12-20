@@ -1,50 +1,51 @@
 /* ==========================================================================
-   GENERADOR DEL MUNDO — coloca edificios, caminos, lago, bosque y detalles
-   a partir de los datos del portfolio. Es determinista (misma semilla = mismo mapa).
+   GENERADOR DEL MUNDO — alta resolución
+   Cada celda guarda: material, albedo (textura + sombreado por la luna),
+   carácter fijo opcional, profundidad (para tapar al personaje), emisión
+   y si es sólida. Es determinista: misma semilla → mismo mapa.
    ========================================================================== */
 (function () {
   'use strict';
   const E = window.E;
+  const MT = E.MAT;
+  const clamp = E.clamp;
 
-  const C = {
-    grassBg: ['#132a1c', '#16301f', '#11241a', '#193522'],
-    grassFg: ['#2c5a35', '#3a7341', '#4e8a4a', '#62a055'],
-    flower: ['#f0a5c8', '#f5d76e', '#cfe3ff', '#ff8a7a', '#c7a0ff'],
-    pathBg: ['#3d3024', '#44362a', '#392d22'],
-    pathFg: ['#6e5a45', '#86705a', '#5a4a3a'],
-    sandBg: '#4d4230', sandFg: ['#8a7a55', '#a08e66'],
-    waterBg: ['#1a4c75', '#123a5e', '#0d2d4c', '#0a2440'],
-    plaza: ['#3b3e48', '#33363f'], plazaEdge: '#2a2c33', plazaFg: '#5a6070',
-    forestBg: ['#0e2016', '#0b1a12', '#09150f'],
-    forestFg: ['#2f8549', '#257040', '#1d5a31', '#3c9a55', '#174a28'],
-    wood: '#6b4a2f', woodDark: '#4a311d'
-  };
-  E.COLORS = C;
-
-  // Montículo binario mínimo para Dijkstra
   class Heap {
-    constructor() { this.a = []; }
+    constructor() { this.k = []; this.v = []; }
     push(k, v) {
-      const a = this.a; a.push([k, v]);
-      let i = a.length - 1;
-      while (i > 0) { const p = (i - 1) >> 1; if (a[p][0] <= a[i][0]) break; [a[p], a[i]] = [a[i], a[p]]; i = p; }
+      const K = this.k, V = this.v; K.push(k); V.push(v);
+      let i = K.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (K[p] <= K[i]) break;
+        [K[p], K[i]] = [K[i], K[p]]; [V[p], V[i]] = [V[i], V[p]]; i = p;
+      }
     }
     pop() {
-      const a = this.a, top = a[0], last = a.pop();
-      if (a.length) {
-        a[0] = last; let i = 0;
+      const K = this.k, V = this.v, v = V[0], lk = K.pop(), lv = V.pop();
+      if (K.length) {
+        K[0] = lk; V[0] = lv; let i = 0;
         for (;;) {
           const l = i * 2 + 1, r = l + 1; let m = i;
-          if (l < a.length && a[l][0] < a[m][0]) m = l;
-          if (r < a.length && a[r][0] < a[m][0]) m = r;
+          if (l < K.length && K[l] < K[m]) m = l;
+          if (r < K.length && K[r] < K[m]) m = r;
           if (m === i) break;
-          [a[m], a[i]] = [a[i], a[m]]; i = m;
+          [K[m], K[i]] = [K[i], K[m]]; [V[m], V[i]] = [V[i], V[m]]; i = m;
         }
       }
-      return top;
+      return v;
     }
-    get size() { return this.a.length; }
+    get size() { return this.k.length; }
   }
+
+  // [ancho, alto, fila donde empieza la parte sólida, x de la puerta, fila de la puerta]
+  const SIZES = {
+    house: [46, 26, 15, 23, 25], shop: [44, 22, 6, 22, 21], lab: [28, 36, 17, 14, 35],
+    datacenter: [52, 22, 6, 26, 21], library: [48, 26, 12, 24, 21], workshop: [52, 26, 12, 23, 25],
+    observatory: [38, 30, 16, 19, 29]
+  };
+  E.BUILDING_KINDS = ['datacenter', 'shop', 'lab', 'library', 'workshop', 'observatory'];
+  const WARM = '#ffb050', COOL = '#8fe8ff';
 
   E.generateWorld = function (data) {
     const projects = data.projects || [];
@@ -53,73 +54,74 @@
     const rng = E.mulberry32(seed);
     const noise = E.makeNoise(seed), noise2 = E.makeNoise(seed + 77), noise3 = E.makeNoise(seed + 155);
 
-    const rx = 52 + Math.max(0, N - 6) * 7, ry = Math.round(rx * 0.58);
-    const W = Math.round(2 * rx + 66), H = Math.round(2 * ry + 46);
-    const cx = W >> 1, cy = (H >> 1) + 1;
+    const rx = 128 + Math.max(0, N - 6) * 16, ry = Math.round(rx * 0.58);
+    const W = Math.round(2 * rx + 170), H = Math.round(2 * ry + 112);
+    const cx = W >> 1, cy = (H >> 1) + 4;
     const S = W * H;
     const idx = (x, y) => y * W + x;
     const inb = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
 
-    // T: 0 hierba, 1 bosque, 2 agua, 3 arena, 4 camino, 5 plaza, 6 pasarela
+    const mat = new Uint8Array(S), alb = new Float32Array(S), fch = new Uint16Array(S);
+    const dep = new Float32Array(S).fill(-1e9);
+    const emT = new Uint8Array(S), emR = new Uint8Array(S), emG = new Uint8Array(S), emB = new Uint8Array(S);
+    const solid = new Uint8Array(S), occ = new Int16Array(S).fill(-1), reserve = new Uint8Array(S);
+    // T: 0 hierba, 1 bosque, 2 agua, 3 arena, 4 camino, 5 plaza, 6 madera, 7 edificio, 8 objeto
     const T = new Uint8Array(S);
-    const occ = new Int16Array(S).fill(-1);
-    const solid = new Uint8Array(S);
-    const reserve = new Uint8Array(S);
-    const water = new Uint8Array(S);
-    const bgT = new Array(S), bgB = new Array(S);
-    const chA = new Array(S).fill(null), fgA = new Array(S).fill(null);
-    const mini = new Array(S);
+    const buildings = [], objects = [], lights = [], emitters = [], doorMap = new Map();
 
-    const buildings = [], objects = [], anims = [], emitters = [], glows = [];
-    const doorMap = new Map();
-
-    function reserveRect(x, y, w, h, m) {
-      for (let j = y - m; j < y + h + m; j++) for (let i = x - m; i < x + w + m; i++) if (inb(i, j)) reserve[idx(i, j)] = 1;
+    const P = (x, y, m, a, ch, d) => {
+      if (!inb(x, y)) return -1;
+      const k = idx(x, y);
+      mat[k] = m; alb[k] = clamp(a, 0, 1); fch[k] = ch ? ch.charCodeAt(0) : 0;
+      if (d !== undefined) dep[k] = d;
+      return k;
+    };
+    const EM = (k, hex, type) => { if (k < 0) return; const c = E.rgb(hex); emR[k] = c[0]; emG[k] = c[1]; emB[k] = c[2]; emT[k] = type || 1; };
+    const light = (x, y, r, hex, i, kind) => lights.push({ x, y, r, c: E.rgbf(hex), i: i || 1, kind: kind || 0, ph: rng() * 10 });
+    function reserveRect(x, y, w, h, mx, my) {
+      for (let j = y - my; j < y + h + my; j++) for (let i = x - mx; i < x + w + mx; i++) if (inb(i, j)) reserve[idx(i, j)] = 1;
     }
 
-    /* ---------- 1. edificios ---------- */
+    /* ---------- 1. suelo base: hierba ---------- */
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const k = idx(x, y), h = E.hash2(x, y, seed);
+        const n = noise(x * 0.045, y * 0.08);
+        mat[k] = MT.GRASS;
+        alb[k] = clamp(0.22 + n * 0.42 + (h - 0.5) * 0.3, 0, 1);
+        if (noise3(x * 0.05 + 9, y * 0.09 - 3) > 0.63 && h < 0.6) { mat[k] = MT.TALL; alb[k] = 0.35 + h * 0.5; }
+      }
+
+    /* ---------- 2. edificios ---------- */
     function placeBuilding(kind, opts, bx, by, meta) {
-      const g = E.genBuilding(kind, opts);
-      const s = g.spr;
-      const x = Math.round(bx - s.w / 2), y = Math.round(by - s.h / 2);
+      const [w, h, foot, dx, dy] = SIZES[kind];
+      const x = Math.round(bx - w / 2), y = Math.round(by - h / 2);
       const bi = buildings.length;
-      for (let j = 0; j < s.h; j++)
-        for (let i = 0; i < s.w; i++) {
-          if (!s.has(i, j)) continue;
-          const k = idx(x + i, y + j);
-          occ[k] = bi;
-          const li = j * s.w + i;
-          solid[k] = s.walk.has(li) || (i === g.door.x && j === g.door.y) ? 0 : 1;
-        }
-      reserveRect(x, y, s.w, s.h, 3);
-      const b = Object.assign({ kind, x, y, w: s.w, h: s.h, door: { x: x + g.door.x, y: y + g.door.y }, gen: g }, meta);
+      const b = Object.assign({ kind, x, y, w, h, foot, opts, bi, door: { x: x + dx, y: y + dy } }, meta);
       buildings.push(b);
-      doorMap.set(idx(b.door.x, b.door.y), b);
-      g.anims.forEach((a) => anims.push(Object.assign({}, a, { x: x + a.x, y: y + a.y, seed: rng() * 100 })));
-      g.emit.forEach((e) => emitters.push({ x: x + e.x, y: y + e.y, t: rng() }));
-      (g.glows || []).forEach((gl) => glows.push({ x: x + gl.x + 0.5, y: y + gl.y + 0.5, c: gl.c, r: 3.2 }));
+      for (let j = foot; j < h; j++) for (let i = 0; i < w; i++) solid[idx(x + i, y + j)] = 1;
+      for (let i = -2; i <= 2; i++) { const k = idx(b.door.x + i, b.door.y); solid[k] = 0; doorMap.set(k, b); }
+      if (kind === 'library') for (let j = 22; j < 26; j++) for (let i = 14; i <= 33; i++) solid[idx(x + i, y + j)] = 0;
+      reserveRect(x, y, w, h, 8, 4);
       return b;
     }
-
-    const house = placeBuilding('house', { color: '#c4573f' }, cx, cy - 13, { type: 'about', title: 'Sobre mí', color: '#ffb454' });
-
+    placeBuilding('house', { color: '#b8553c' }, cx, cy - 34, { type: 'about', title: 'Sobre mí', color: '#ffb454' });
     const angles = [];
     projects.forEach((p, i) => {
       const a = -Math.PI / 2 + (Math.PI * 2 * (i + 0.5)) / N;
       angles.push(a);
-      const kind = E.BUILDINGS[p.building] ? p.building : E.BUILDING_KINDS[i % E.BUILDING_KINDS.length];
-      placeBuilding(kind, { color: p.color, sign: p.sign, title: p.title },
-        cx + Math.cos(a) * rx, cy + Math.sin(a) * ry,
+      const kind = SIZES[p.building] && p.building !== 'house' ? p.building : E.BUILDING_KINDS[i % E.BUILDING_KINDS.length];
+      placeBuilding(kind, { color: p.color || '#5ccfe6', sign: p.sign || p.title }, cx + Math.cos(a) * rx, cy + Math.sin(a) * ry,
         { type: 'project', pi: i, title: p.title, color: p.color || '#5ccfe6' });
     });
 
-    /* ---------- 2. plaza ---------- */
-    const PRX = 11, PRY = 5.5;
+    /* ---------- 3. plaza y fuente ---------- */
+    const PRX = 31, PRY = 14;
     const plazaD = (x, y) => Math.sqrt(((x - cx) / PRX) ** 2 + ((y - cy) / PRY) ** 2);
-    for (let y = cy - 7; y <= cy + 7; y++) for (let x = cx - 13; x <= cx + 13; x++) if (inb(x, y) && plazaD(x, y) < 1) T[idx(x, y)] = 5;
-    reserveRect(cx - 14, cy - 8, 29, 17, 0);
+    for (let y = cy - PRY - 2; y <= cy + PRY + 2; y++) for (let x = cx - PRX - 3; x <= cx + PRX + 3; x++) if (inb(x, y) && plazaD(x, y) < 1) { T[idx(x, y)] = 5; reserve[idx(x, y)] = 1; }
+    reserveRect(cx - PRX - 5, cy - PRY - 3, PRX * 2 + 10, PRY * 2 + 6, 0, 0);
 
-    /* ---------- 3. lago (en el hueco más cercano al sur) ---------- */
+    /* ---------- 4. lago ---------- */
     const all = angles.map((a) => ((a * 180) / Math.PI + 360) % 360).concat([270]).sort((a, b) => a - b);
     let best = 90, bestScore = -1e9;
     for (let i = 0; i < all.length; i++) {
@@ -129,375 +131,728 @@
       if (gap > 35 && score > bestScore) { bestScore = score; best = mid; }
     }
     const la = (best * Math.PI) / 180;
-    const LX = Math.round(cx + Math.cos(la) * rx * 0.56), LY = Math.round(cy + Math.sin(la) * ry * 0.64);
-    const LA = 13, LB = 6.5;
+    const LX = Math.round(cx + Math.cos(la) * rx * 0.55), LY = Math.round(cy + Math.sin(la) * ry * 0.66);
     function carveLake(lx, ly, a, b, wob) {
       for (let y = Math.floor(ly - b * 1.5); y <= ly + b * 1.5; y++)
         for (let x = Math.floor(lx - a * 1.5); x <= lx + a * 1.5; x++) {
           if (!inb(x, y)) continue;
           const k = idx(x, y);
-          if (occ[k] >= 0 || T[k] === 5) continue;
-          const d = Math.sqrt(((x - lx) / a) ** 2 + ((y - ly) / b) ** 2) + (noise3(x * 0.16, y * 0.28) - 0.5) * wob;
-          if (d < 1) { T[k] = 2; water[k] = 1; solid[k] = 1; reserve[k] = 1; }
-          else if (d < 1.25 && T[k] !== 2) { T[k] = 3; reserve[k] = 1; }
+          if (solid[k] && T[k] !== 2 || T[k] === 5) continue;
+          const d = Math.sqrt(((x - lx) / a) ** 2 + ((y - ly) / b) ** 2) + (noise3(x * 0.06, y * 0.11) - 0.5) * wob;
+          if (d < 1) { T[k] = 2; solid[k] = 1; reserve[k] = 1; }
+          else if (d < 1.2 && T[k] !== 2) { T[k] = 3; reserve[k] = 1; }
         }
     }
-    carveLake(LX, LY, LA, LB, 0.55);
-    // estanques pequeños
-    for (let tries = 0, made = 0; tries < 300 && made < 2; tries++) {
-      const px = 14 + Math.floor(rng() * (W - 28)), py = 10 + Math.floor(rng() * (H - 20));
-      const a = 4 + rng() * 2.5, b = 2 + rng() * 1.2;
+    carveLake(LX, LY, 36, 16, 0.5);
+    for (let tries = 0, made = 0; tries < 400 && made < 2; tries++) {
+      const px = 40 + Math.floor(rng() * (W - 80)), py = 25 + Math.floor(rng() * (H - 50));
+      const a = 10 + rng() * 6, b = 4 + rng() * 2.5;
       let ok = true;
-      for (let y = Math.floor(py - b - 4); y <= py + b + 4 && ok; y++)
-        for (let x = Math.floor(px - a - 6); x <= px + a + 6; x++) if (!inb(x, y) || reserve[idx(x, y)]) { ok = false; break; }
+      for (let y = Math.floor(py - b - 8); y <= py + b + 8 && ok; y += 2)
+        for (let x = Math.floor(px - a - 14); x <= px + a + 14; x += 2) if (!inb(x, y) || reserve[idx(x, y)]) { ok = false; break; }
       if (!ok) continue;
       carveLake(px, py, a, b, 0.3); made++;
     }
 
-    /* ---------- 4. caminos (Dijkstra con coste orgánico) ---------- */
+    /* ---------- 5. caminos (A* con coste orgánico) ---------- */
     const isPath = new Uint8Array(S);
-    function route(sx, sy, goal) {
+    function route(sx, sy, goal, gx, gy) {
       const dist = new Float64Array(S).fill(Infinity), prev = new Int32Array(S).fill(-1);
-      const h = new Heap(); const s0 = idx(sx, sy);
-      dist[s0] = 0; h.push(0, s0);
-      while (h.size) {
-        const [d, k] = h.pop();
-        if (d > dist[k]) continue;
-        const x = k % W, y = (k / W) | 0;
-        if (goal(x, y) && k !== s0) {
+      const hp = new Heap(), s0 = idx(sx, sy);
+      dist[s0] = 0; hp.push(0, s0);
+      const hh = (x, y) => (Math.abs(x - gx) + Math.abs(y - gy) * 1.6) * 0.5;
+      while (hp.size) {
+        const k = hp.pop(), x = k % W, y = (k / W) | 0, d = dist[k];
+        if (goal(x, y)) {
           const out = []; let c = k;
           while (c >= 0) { out.push([c % W, (c / W) | 0]); c = prev[c]; }
           return out.reverse();
         }
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx, ny = y + dy;
-          if (!inb(nx, ny) || nx < 3 || ny < 3 || nx > W - 4 || ny > H - 4) continue;
+        for (let dd = 0; dd < 4; dd++) {
+          const nx = x + (dd === 0 ? 1 : dd === 1 ? -1 : 0), ny = y + (dd === 2 ? 1 : dd === 3 ? -1 : 0);
+          if (nx < 8 || ny < 6 || nx > W - 9 || ny > H - 7) continue;
           const nk = idx(nx, ny);
           let blocked = false;
-          for (let o = -1; o <= 1; o++) { const kk = idx(E.clamp(nx + o, 0, W - 1), ny); if (occ[kk] >= 0 && solid[kk]) blocked = true; }
-          if (occ[nk] >= 0 && !solid[nk]) blocked = false;
+          for (let o = -5; o <= 5 && !blocked; o++) { const kk = idx(nx + o, ny); if (solid[kk] && T[kk] !== 2) blocked = true; }
           if (blocked) continue;
-          let c = 1 + noise2(nx * 0.09, ny * 0.15) * 2.2;
-          if (isPath[nk]) c = 0.35;
-          if (water[nk]) c = 25;
+          let c = 1 + noise2(nx * 0.03, ny * 0.06) * 2.5;
+          if (isPath[nk]) c = 0.3;
+          if (T[nk] === 2) c = 40;
           if (T[nk] === 3) c += 1.5;
-          if (dy !== 0) c *= 1.35; // las celdas son altas: moverse en vertical "cuesta" más
+          if (dd >= 2) c *= 1.6;
           const nd = d + c;
-          if (nd < dist[nk]) { dist[nk] = nd; prev[nk] = k; h.push(nd, nk); }
+          if (nd < dist[nk]) { dist[nk] = nd; prev[nk] = k; hp.push(nd + hh(nx, ny), nk); }
         }
       }
       return [];
     }
-    function paintPath(p, brush) {
-      for (const [x, y] of p)
-        for (let o = -brush; o <= brush; o++) {
-          const nx = x + o;
-          if (!inb(nx, y)) continue;
-          const k = idx(nx, y);
-          if (occ[k] >= 0 || T[k] === 5) continue;
-          if (water[k]) { T[k] = 6; water[k] = 0; solid[k] = 0; }
-          else if (T[k] !== 6) T[k] = 4;
-          isPath[k] = 1; reserve[k] = 1;
-        }
+    function paintPath(p) {
+      for (const [x, y] of p) {
+        const wv = 3 + Math.round(noise3(x * 0.1, y * 0.2) * 2);
+        for (let oy = -1; oy <= 1; oy++)
+          for (let o = -wv; o <= wv; o++) {
+            const nx = x + o, ny = y + oy;
+            if (!inb(nx, ny)) continue;
+            const k = idx(nx, ny);
+            if (T[k] === 5 || (solid[k] && T[k] !== 2)) continue;
+            if (T[k] === 2) { T[k] = 6; solid[k] = 0; }
+            else if (T[k] !== 6) T[k] = 4;
+            isPath[k] = 1; reserve[k] = 1;
+          }
+      }
     }
     const allPaths = [];
-    const inPlaza = (x, y) => plazaD(x, y) < 0.8;
-    const sorted = buildings.slice().sort((a, b) => Math.hypot(a.door.x - cx, a.door.y - cy) - Math.hypot(b.door.x - cx, b.door.y - cy));
-    sorted.forEach((b) => {
-      const p = route(b.door.x, b.door.y + 1, inPlaza);
-      paintPath(p, 1); allPaths.push(p);
+    const inPlaza = (x, y) => plazaD(x, y) < 0.85;
+    buildings.slice().sort((a, b) => Math.hypot(a.door.x - cx, a.door.y - cy) - Math.hypot(b.door.x - cx, b.door.y - cy)).forEach((b) => {
+      const sy = b.y + b.h + 1;
+      const seg = [];
+      for (let y = b.door.y + 1; y < sy; y++) seg.push([b.door.x, y]);
+      const p = seg.concat(route(b.door.x, sy, inPlaza, cx, cy));
+      paintPath(p); allPaths.push(p);
     });
 
-    // camino al muelle de pesca
+    // muelle de pesca
     let pier = null;
     {
       const dx = LX - cx, dy = LY - cy;
       const vertical = Math.abs(dy) * 1.85 > Math.abs(dx);
-      let sx = cx, sy = cy, steps = 0;
-      const len = Math.hypot(dx, dy * 1.85);
-      const ux = dx / len, uy = (dy * 1.85) / len / 1.85;
-      let fx = cx, fy = cy;
-      while (steps++ < 200) {
-        fx += ux * 0.5; fy += uy * 0.5;
-        const k = idx(Math.round(fx), Math.round(fy));
-        if (water[k]) break;
+      const len = Math.hypot(dx, dy);
+      let fx = cx, fy = cy, sx = cx, sy = cy;
+      for (let s = 0; s < 600; s++) {
+        fx += (dx / len) * 0.5; fy += (dy / len) * 0.5;
+        if (T[idx(Math.round(fx), Math.round(fy))] === 2) break;
         sx = Math.round(fx); sy = Math.round(fy);
       }
-      const p = route(cx, cy + 3, (x, y) => x === sx && y === sy);
-      paintPath(p, 1); allPaths.push(p);
-      const cells = [];
-      let px = sx, py = sy;
+      const p = route(cx, cy + 8, (x, y) => Math.abs(x - sx) <= 1 && Math.abs(y - sy) <= 1, sx, sy);
+      paintPath(p); allPaths.push(p);
       const stepX = vertical ? 0 : Math.sign(dx), stepY = vertical ? Math.sign(dy) : 0;
-      for (let k = 0; k < (vertical ? 5 : 8); k++) {
+      let px = sx, py = sy;
+      const cells = [];
+      for (let s = 0; s < (vertical ? 9 : 18); s++) {
         px += stepX; py += stepY;
-        if (!inb(px, py)) break;
-        const brush = vertical ? [-1, 0, 1] : [0];
-        for (const o of brush) {
-          const qx = vertical ? px + o : px, qy = vertical ? py : py + o;
-          const kk = idx(qx, qy);
-          T[kk] = 6; water[kk] = 0; solid[kk] = 0; isPath[kk] = 1; reserve[kk] = 1;
+        for (let o = -3; o <= 3; o++) {
+          const qx = vertical ? px + o : px, qy = vertical ? py : py + Math.round(o / 2);
+          if (!inb(qx, qy)) continue;
+          const k = idx(qx, qy);
+          T[k] = 6; solid[k] = 0; isPath[k] = 1; reserve[k] = 1;
         }
         cells.push([px, py]);
       }
-      if (cells.length) {
-        const end = cells[cells.length - 1];
-        pier = { x: end[0], y: end[1], vertical, bob: { x: end[0] + stepX * 2 + (vertical ? 1 : 0), y: end[1] + stepY * 2 + (vertical ? 0 : 1) } };
-        objects.push({ type: 'fish', title: 'Muelle de pesca', cells: [[end[0], end[1]]], onTile: true });
-      }
+      const end = cells[cells.length - 1];
+      pier = { x: end[0], y: end[1], vertical, bob: { x: end[0] + stepX * 6 + (vertical ? 2 : 0), y: end[1] + stepY * 4 + (vertical ? 0 : 1) } };
+      objects.push({ type: 'fish', title: 'Muelle de pesca', cells: [[end[0], end[1]]], r: 3 });
     }
 
-    /* ---------- 5. bosque ---------- */
-    const forestDepth = new Uint8Array(S);
+    /* ---------- 6. bosque ---------- */
+    const forest = new Uint8Array(S);
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
         const k = idx(x, y);
-        if (reserve[k] || occ[k] >= 0 || T[k] !== 0) continue;
+        if (reserve[k] || T[k] !== 0 || solid[k]) continue;
         const edge = Math.min(x, W - 1 - x, y * 1.85, (H - 1 - y) * 1.85);
-        const thr = 7 + noise(x * 0.07, y * 0.12) * 12;
-        const clump = noise2(x * 0.06 + 40, y * 0.1 + 40, 4);
-        let near = false;
-        for (let j = -2; j <= 2 && !near; j++) for (let i = -4; i <= 4; i++) if (inb(x + i, y + j) && reserve[idx(x + i, y + j)]) { near = true; break; }
-        if (edge < thr || (clump > 0.64 && !near)) {
-          T[k] = 1; solid[k] = 1;
-          forestDepth[k] = edge < thr ? Math.min(3, Math.floor((thr - edge) / 3)) : clump > 0.72 ? 2 : 1;
-        }
+        const thr = 22 + noise(x * 0.025, y * 0.045) * 30;
+        const clump = noise2(x * 0.022 + 40, y * 0.04 + 40, 4);
+        if (edge < thr || clump > 0.66) { forest[k] = 1; T[k] = 1; solid[k] = 1; }
       }
+    // no dejar bosque pegado a zonas reservadas (respiro alrededor)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = idx(x, y);
+      if (!forest[k]) continue;
+      const edge = Math.min(x, W - 1 - x, y * 1.85, (H - 1 - y) * 1.85);
+      if (edge < 14) continue;
+      for (let j = -3; j <= 3; j += 3) for (let i = -7; i <= 7; i += 7) if (inb(x + i, y + j) && reserve[idx(x + i, y + j)]) { forest[k] = 0; T[k] = 0; solid[k] = 0; }
+    }
 
-    /* ---------- 6. pintar terreno ---------- */
-    const shoreDist = new Uint8Array(S).fill(9);
-    { // distancia a la orilla para la profundidad del agua
+    /* ---------- 7. pintar suelos ---------- */
+    const shore = new Uint8Array(S).fill(30);
+    {
       const q = [];
-      for (let k = 0; k < S; k++) if (water[k]) {
+      for (let k = 0; k < S; k++) if (T[k] === 2) {
         const x = k % W, y = (k / W) | 0;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (inb(x + dx, y + dy) && !water[idx(x + dx, y + dy)] && T[idx(x + dx, y + dy)] !== 6) { shoreDist[k] = 0; q.push(k); break; }
+        if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inb(x + a, y + b) && T[idx(x + a, y + b)] !== 2)) { shore[k] = 0; q.push(k); }
       }
       for (let h = 0; h < q.length; h++) {
         const k = q[h], x = k % W, y = (k / W) | 0;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue;
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + a, ny = y + b; if (!inb(nx, ny)) continue;
           const nk = idx(nx, ny);
-          if (water[nk] && shoreDist[nk] > shoreDist[k] + 1) { shoreDist[nk] = shoreDist[k] + 1; q.push(nk); }
+          if (T[nk] === 2 && shore[nk] > shore[k] + 1) { shore[nk] = shore[k] + 1; q.push(nk); }
         }
       }
     }
-    E.shoreDist = shoreDist;
-
+    const FLOWERS = [MT.FLOWER_P, MT.FLOWER_Y, MT.FLOWER_W, MT.FLOWER_R, MT.FLOWER_V];
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
-        const k = idx(x, y), t = T[k], hsh = E.hash2(x, y, seed), hsh2 = E.hash2(x, y, seed + 9);
-        let bt, bb, ch = null, fg = null;
-        if (t === 0 || t === 1 && false) {
-          const n = noise(x * 0.11, y * 0.2);
-          const g = n < 0.38 ? 2 : n < 0.55 ? 0 : n < 0.68 ? 1 : 3;
-          bt = bb = C.grassBg[g];
-          const tall = noise3(x * 0.12 + 9, y * 0.2 - 3) > 0.66;
-          const fl = noise2(x * 0.18 - 20, y * 0.3 + 11) > 0.7;
-          if (fl && hsh < 0.22) { ch = E.pick(E.mulberry32((x * 31 + y * 17) | 0), ['*', '•', '°', '✿', '*']); fg = C.flower[Math.floor(hsh2 * C.flower.length)]; }
-          else if (tall && hsh < 0.55) { ch = hsh < 0.3 ? '"' : hsh < 0.42 ? 'ʷ' : "'"; fg = C.grassFg[2 + (hsh2 < 0.5 ? 0 : 1)]; }
-          else if (hsh < 0.2) { ch = [',', "'", '.', '`', '"', ','][Math.floor(hsh2 * 6)]; fg = C.grassFg[Math.floor(hsh2 * 3)]; }
+        const k = idx(x, y), t = T[k], h = E.hash2(x, y, seed + 1), h2 = E.hash2(x, y, seed + 2);
+        if (t === 0) {
+          if (noise2(x * 0.06 - 20, y * 0.1 + 11) > 0.68 && h < 0.12) { mat[k] = FLOWERS[Math.floor(h2 * 5)]; alb[k] = 0.85; fch[k] = (h2 * 10 | 0) % 3 ? 42 : 111; }
+          else if (h > 0.996) { mat[k] = MT.ROCK; alb[k] = 0.6; fch[k] = 46; }
         } else if (t === 1) {
-          const d = forestDepth[k];
-          bt = bb = C.forestBg[Math.min(2, d)];
-          if (hsh < 0.86) {
-            ch = hsh < 0.42 ? '♣' : hsh < 0.7 ? '♠' : hsh < 0.8 ? '▲' : '♣';
-            fg = d >= 2 ? E.shade(C.forestFg[Math.floor(hsh2 * 5)], 0.72) : C.forestFg[Math.floor(hsh2 * 5)];
-          }
-          if (d === 0 && hsh2 < 0.08) { ch = '♣'; fg = '#5ab06a'; }
+          mat[k] = MT.MOSS; alb[k] = 0.1 + h * 0.2;
         } else if (t === 2) {
-          const sd = shoreDist[k];
-          bt = bb = C.waterBg[Math.min(3, sd)];
+          mat[k] = MT.WATER; alb[k] = clamp(0.5 - shore[k] * 0.045, 0.06, 0.5);
+          if (shore[k] <= 1 && h < 0.05) { mat[k] = MT.MOSS; alb[k] = 0.7; fch[k] = 111; }
         } else if (t === 3) {
-          bt = bb = C.sandBg;
-          if (hsh < 0.25) { ch = hsh < 0.12 ? '·' : '.'; fg = C.sandFg[hsh2 < 0.5 ? 0 : 1]; }
-          if (hsh > 0.97) { ch = '∘'; fg = '#d8cfc0'; }
+          mat[k] = MT.SAND; alb[k] = 0.35 + noise(x * 0.2, y * 0.3) * 0.35 + (h - 0.5) * 0.2;
+          if (h > 0.985) { mat[k] = MT.ROCK; alb[k] = 0.7; fch[k] = 111; }
         } else if (t === 4) {
-          const n = noise2(x * 0.3, y * 0.5);
-          bt = bb = C.pathBg[n < 0.4 ? 2 : n < 0.62 ? 0 : 1];
-          if (hsh < 0.22) { ch = hsh < 0.1 ? '·' : hsh < 0.16 ? '.' : ','; fg = C.pathFg[Math.floor(hsh2 * 3)]; }
-          // borde con hierba
-          let edge = false;
-          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (inb(x + dx, y + dy) && T[idx(x + dx, y + dy)] === 0) edge = true;
-          if (edge && hsh2 < 0.35) { ch = '"'; fg = '#3e6a3a'; }
+          let edge = 0;
+          for (const [a, b] of [[2, 0], [-2, 0], [0, 1], [0, -1]]) if (inb(x + a, y + b) && T[idx(x + a, y + b)] === 0) edge++;
+          mat[k] = MT.DIRT; alb[k] = 0.3 + noise2(x * 0.15, y * 0.25) * 0.35 + (h - 0.5) * 0.25 - edge * 0.08;
+          if (edge && h < 0.4) { mat[k] = MT.GRASS; alb[k] = 0.35 + h; }
+          if (h > 0.985) { mat[k] = MT.ROCK; alb[k] = 0.65; fch[k] = h2 < 0.5 ? 111 : 46; }
         } else if (t === 5) {
           const d = plazaD(x, y);
-          if (d > 0.88) { bt = bb = C.plazaEdge; ch = '▪'; fg = '#3e414b'; }
+          mat[k] = MT.STONE;
+          if (d > 0.93) { alb[k] = 0.22 + h * 0.12; fch[k] = h < 0.5 ? 111 : 0; }
           else {
-            const a = (x + y) % 2 === 0;
-            bt = a ? C.plaza[0] : C.plaza[1]; bb = a ? C.plaza[1] : C.plaza[0];
-            if (hsh < 0.06) { ch = '·'; fg = C.plazaFg; }
+            const tx = x - cx + 300, ty = y - cy + 300, off = Math.floor(ty / 3) % 2 ? 4 : 0;
+            const sv = (tx + off) % 8 === 0, sh = ty % 3 === 0;
+            if (sv && sh) { alb[k] = 0.2; fch[k] = 43; }
+            else if (sv || sh) { alb[k] = 0.12 + h * 0.08; fch[k] = h < 0.3 ? 46 : 0; }
+            else { alb[k] = 0.28 + noise(x * 0.3, y * 0.5) * 0.22 + (h - 0.5) * 0.12; if (h > 0.93) fch[k] = 58; }
           }
         } else if (t === 6) {
-          bt = bb = C.wood;
-          const vert = pier && pier.vertical;
-          ch = vert ? '─' : '│'; fg = C.woodDark;
-          if (!pier) { ch = '│'; }
+          mat[k] = MT.WOOD; alb[k] = 0.4 + h * 0.25; fch[k] = pier && pier.vertical ? (x % 7 === 0 ? 124 : 61) : (y % 3 === 0 ? 61 : 124);
         }
-        bgT[k] = bt; bgB[k] = bb; chA[k] = ch; fgA[k] = fg;
       }
 
-    // fuente en el centro de la plaza
-    for (let y = cy - 3; y <= cy + 3; y++)
-      for (let x = cx - 5; x <= cx + 5; x++) {
-        const d = Math.sqrt(((x - cx) / 4.6) ** 2 + ((y - cy) / 2.4) ** 2);
-        if (d >= 1) continue;
-        const k = idx(x, y);
-        solid[k] = 1;
-        if (d > 0.62) { bgT[k] = '#7d8291'; bgB[k] = '#5d6270'; chA[k] = (x + y) % 2 ? '▔' : null; fgA[k] = '#9aa0ae'; }
-        else { water[k] = 1; bgT[k] = bgB[k] = C.waterBg[1]; chA[k] = null; }
-      }
+    // fuente
     {
-      const k = idx(cx, cy); water[k] = 0; bgT[k] = C.waterBg[1]; bgB[k] = '#8a8f9e'; chA[k] = '¥'; fgA[k] = '#b8bdcc';
-    }
-    emitters.push({ x: cx + 0.5, y: cy, t: 0, kind: 'fountain' });
-
-    /* ---------- 7. estampar sprites ---------- */
-    function stamp(spr, ox, oy, setSolid, onlyIf) {
-      for (let j = 0; j < spr.h; j++)
-        for (let i = 0; i < spr.w; i++) {
-          const x = ox + i, y = oy + j;
-          if (!inb(x, y)) continue;
-          const li = j * spr.w + i, k = idx(x, y);
-          const t = spr.t[li], b = spr.b[li], c = spr.c[li];
-          if (t == null && b == null && c == null) continue;
-          if (onlyIf && !onlyIf(k)) continue;
-          const shadowOnly = (t == null || t === 'S') && (b == null || b === 'S') && c == null;
-          bgT[k] = t == null ? bgT[k] : t === 'S' ? E.shade(bgT[k], 0.62) : t;
-          bgB[k] = b == null ? bgB[k] : b === 'S' ? E.shade(bgB[k], 0.62) : b;
-          if (c != null) { chA[k] = c === ' ' ? null : c; fgA[k] = spr.f[li]; }
-          else if (!shadowOnly) { chA[k] = null; }
-          else if (chA[k]) fgA[k] = E.shade(fgA[k], 0.62);
-          if (setSolid && !shadowOnly) solid[k] = spr.walk.has(li) ? 0 : 1;
+      const frx = 12, fry = 5.5;
+      for (let y = cy - 8; y <= cy + 7; y++)
+        for (let x = cx - 14; x <= cx + 14; x++) {
+          const ddx = (x - cx) / frx, ddy = (y - cy) / fry, d = Math.sqrt(ddx * ddx + ddy * ddy);
+          if (d >= 1) continue;
+          const k = idx(x, y);
+          solid[k] = 1; T[k] = 8;
+          if (d > 0.76) {
+            const lam = E.lambert(ddx * 0.8, ddy * 0.6, 0.6);
+            P(x, y, MT.STONE, 0.25 + lam * 0.7, d > 0.92 ? null : 'o', cy + fry);
+          } else { P(x, y, MT.WATER, 0.5, null); }
         }
+      for (let y = cy - 4; y <= cy; y++) for (let x = cx - 1; x <= cx + 1; x++) P(x, y, MT.STONE, 0.35 + (x === cx - 1 ? 0.35 : x === cx ? 0.2 : 0), x === cx ? '|' : null, cy + 1);
+      for (let x = cx - 4; x <= cx + 4; x++) P(x, cy - 5, MT.STONE, 0.6 - (x - cx) * 0.05, '=', cy + 1);
+      P(cx - 5, cy - 5, MT.STONE, 0.55, '(', cy + 1); P(cx + 5, cy - 5, MT.STONE, 0.4, ')', cy + 1);
+      emitters.push({ x: cx + 0.5, y: cy - 5.5, kind: 'fountain', t: 0 });
+      light(cx + 0.5, cy - 2, 18, '#5fb8ff', 0.35);
     }
-    buildings.forEach((b) => stamp(b.gen.spr, b.x, b.y, false));
 
-    // árboles grandes en praderas
-    const treeCount = Math.round(S / 260);
-    for (let n = 0, tries = 0; n < treeCount && tries < treeCount * 25; tries++) {
-      const x = 2 + Math.floor(rng() * (W - 10)), y = 2 + Math.floor(rng() * (H - 6));
-      const r = rng();
-      const nearPlaza = Math.hypot(x - cx, (y - cy) * 1.8) < 40;
-      const kind = r < 0.14 && nearPlaza ? 'blossom' : r < 0.42 ? 'pine' : r < 0.55 ? 'big' : r < 0.62 ? 'autumn' : 'green';
-      const spr = E.genTree(rng, kind);
-      let ok = true;
-      for (let j = -1; j <= spr.h && ok; j++)
-        for (let i = -1; i <= spr.w; i++) {
-          const xx = x + i, yy = y + j;
-          if (!inb(xx, yy)) { ok = false; break; }
-          const k = idx(xx, yy);
-          if (reserve[k] || T[k] !== 0 || solid[k]) { ok = false; break; }
+    /* ---------- 8. edificios: dibujo ---------- */
+    function builder(b) {
+      const base = b.y + b.h - 0.5;
+      const o = {
+        c(x, y, m, a, ch) {
+          const k = P(b.x + x, b.y + y, m, a, ch, base);
+          if (k >= 0) { occ[k] = b.bi; T[k] = 7; emT[k] = 0; }
+          return k;
+        },
+        e(x, y, hex, type, ch, m, a) { const k = o.c(x, y, m === undefined ? MT.DARK : m, a === undefined ? 0.2 : a, ch); EM(k, hex, type); return k; },
+        rect(x, y, w, h, fn) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) fn(x + i, y + j, i, j); },
+        text(x0, x1, y, str, hex, type, m) {
+          const t = (str || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          const s = t.slice(0, x1 - x0 + 1), st = x0 + Math.floor((x1 - x0 + 1 - s.length) / 2);
+          for (let i = 0; i < s.length; i++) if (s[i] !== ' ') { if (hex) o.e(st + i, y, hex, type || 5, s[i], m, 0.1); else o.c(st + i, y, m, 0.08, s[i]); }
+        },
+        light(x, y, r, hex, i, kind) { light(b.x + x, b.y + y, r, hex, i, kind); },
+        emit(x, y, kind) { emitters.push({ x: b.x + x, y: b.y + y, kind: kind || 'smoke', t: rng() }); },
+        win(x, y, w, h, hex, frameM) {
+          // ventana con marco y parteluz
+          const fm = frameM === undefined ? MT.WOOD : frameM;
+          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+            const edgeX = i === 0 || i === w - 1, edgeY = j === 0 || j === h - 1;
+            if (edgeX || edgeY) o.c(x + i, y + j, fm, 0.35, edgeY ? (edgeX ? '+' : '-') : '|');
+            else if (i === (w >> 1) || j === (h >> 1)) o.c(x + i, y + j, fm, 0.25, i === (w >> 1) && j === (h >> 1) ? '+' : i === (w >> 1) ? '|' : '-');
+            else o.e(x + i, y + j, hex, 2, (i + j) % 2 ? '#' : '%', MT.GLASS, 0.6);
+          }
+          o.light(x + w / 2, y + h + 1.5, 14 + w, hex, 0.55);
         }
-      if (!ok) continue;
-      stamp(spr, x, y, true);
-      reserveRect(x, y, spr.w, spr.h, 0);
+      };
+      return o;
+    }
+    const wallA = (x, y, w) => 0.55 - (x / w) * 0.2; // la luz viene de la izquierda
+
+    const STYLES = {
+      house(b, o) {
+        const w = b.w, cxr = 23;
+        const R = E.colorMat(b.opts.color || '#b8553c', ' .:;=#%');
+        // chimenea
+        o.rect(31, 2, 4, 8, (x, y, i) => o.c(x, y, MT.BRICK, 0.55 - i * 0.1, (x + y) % 2 ? '=' : '#'));
+        o.rect(30, 1, 6, 1, (x, y) => o.c(x, y, MT.METAL, 0.4, '_'));
+        o.emit(32.5, 0.5, 'smoke');
+        // tejado a dos aguas
+        for (let y = 0; y <= 13; y++) {
+          const hw = Math.min(23, 2 + y * 1.62);
+          for (let x = Math.ceil(cxr - hw); x <= Math.floor(cxr + hw - 1); x++) {
+            const left = x < cxr;
+            const lam = E.lambert(left ? -0.55 : 0.55, -0.45, 0.7);
+            const course = y % 2 === 1, joint = (x + (Math.floor(y / 2) % 2) * 2) % 4 === 0;
+            let a = 0.15 + lam * 0.8 + (E.hash2(x, y, 3) - 0.5) * 0.12;
+            let ch = null;
+            if (course) { a *= 0.6; ch = '_'; } else if (joint) { a *= 0.7; ch = left ? '/' : '\\'; }
+            if (x <= Math.ceil(cxr - hw) + 1) ch = '/';
+            if (x >= Math.floor(cxr + hw - 1) - 1) ch = '\\';
+            if (y === 0) ch = '^';
+            o.c(x, y, R, a, ch);
+          }
+        }
+        o.rect(1, 14, 44, 1, (x, y) => o.c(x, y, MT.WOOD, 0.15, '='));
+        // paredes con listones
+        o.rect(2, 15, 42, 11, (x, y, i, j) => o.c(x, y, MT.PLASTER, wallA(i, j, 42) + (j % 2 ? -0.12 : 0), j % 2 ? '-' : null));
+        o.rect(2, 15, 1, 11, (x, y) => o.c(x, y, MT.WOOD, 0.5, '|'));
+        o.rect(43, 15, 1, 11, (x, y) => o.c(x, y, MT.WOOD, 0.25, '|'));
+        o.rect(2, 25, 42, 1, (x, y) => o.c(x, y, MT.STONE, 0.3, '='));
+        o.win(6, 17, 10, 5, WARM); o.win(30, 17, 10, 5, WARM);
+        o.rect(6, 22, 10, 1, (x, y, i) => o.c(x, y, i % 2 ? MT.FLOWER_P : MT.LEAF, 0.7, i % 2 ? '*' : '"'));
+        o.rect(30, 22, 10, 1, (x, y, i) => o.c(x, y, i % 2 ? MT.FLOWER_Y : MT.LEAF, 0.7, i % 2 ? '*' : '"'));
+        // puerta
+        o.rect(20, 18, 7, 8, (x, y, i, j) => o.c(x, y, MT.WOOD, 0.3 + (i === 1 ? 0.15 : 0), j === 0 ? '_' : i === 0 || i === 6 ? '|' : i % 2 ? '|' : ':'));
+        o.e(24, 22, '#ffd27a', 1, 'o', MT.METAL, 0.6);
+        o.e(18, 19, '#ffcf6b', 2, '¤', MT.METAL); o.light(18.5, 20, 16, WARM, 0.8, 1);
+        o.e(28, 19, '#ffcf6b', 2, '¤', MT.METAL); o.light(28.5, 20, 16, WARM, 0.8, 1);
+      },
+      shop(b, o) {
+        const A = b.opts.color, AM = E.colorMat(A, ' .:=#%');
+        o.rect(0, 0, 44, 3, (x, y, i, j) => o.c(x, y, AM, j === 0 ? 0.55 : 0.3, j === 2 ? '=' : null));
+        o.rect(4, 3, 36, 3, (x, y, i, j) => o.c(x, y, MT.DARK, 0.15, j === 0 || j === 2 ? '-' : null));
+        o.text(5, 38, 4, b.opts.sign, E.shade(A, 1.35), 5);
+        o.light(22, 6, 22, A, 0.6);
+        o.rect(0, 3, 4, 19, (x, y, i) => o.c(x, y, MT.PLASTER, 0.5 - i * 0.05));
+        o.rect(40, 3, 4, 19, (x, y, i) => o.c(x, y, MT.PLASTER, 0.3 - i * 0.03));
+        o.rect(4, 6, 36, 16, (x, y, i, j) => o.c(x, y, MT.PLASTER, wallA(i, j, 36)));
+        // toldo a rayas
+        o.rect(1, 7, 42, 4, (x, y, i, j) => {
+          const stripe = Math.floor(i / 3) % 2 === 0;
+          o.c(x, y, stripe ? AM : MT.PLASTER, 0.65 - j * 0.12, j === 3 ? (i % 3 === 1 ? 'v' : '\'') : '\\');
+        });
+        // escaparates
+        [[3, 16], [27, 40]].forEach(([a, z]) => {
+          o.rect(a, 12, z - a + 1, 8, (x, y, i, j) => {
+            const ew = z - a;
+            if (j === 0 || j === 7 || i === 0 || i === ew) o.c(x, y, MT.METAL, 0.4, j === 0 || j === 7 ? '=' : '|');
+            else if (j === 6) o.c(x, y, MT.WOOD, 0.5, '=');
+            else if (j >= 4) o.e(x, y, ['#ff7a6a', '#6ac0ff', '#9ae06a', '#ffd25a', '#c49aff'][(i * 3 + j) % 5], 1, ['o', '#', '[', ']', '&'][(i + j) % 5], MT.GLASS, 0.5);
+            else o.e(x, y, '#ffe2a8', 2, (i + j) % 3 === 0 ? '/' : ' ', MT.GLASS, 0.5);
+          });
+          o.light((a + z) / 2, 21, 20, '#ffd690', 0.6);
+        });
+        o.rect(19, 12, 6, 10, (x, y, i, j) => {
+          if (i === 0 || i === 5) o.c(x, y, MT.METAL, 0.35, '|');
+          else if (j < 4) o.e(x, y, '#ffe2a8', 2, j === 0 ? '-' : ' ', MT.GLASS);
+          else o.c(x, y, MT.WOOD, 0.35, i % 2 ? '|' : ':');
+        });
+        o.e(23, 17, '#ffd27a', 1, 'o', MT.METAL);
+        o.rect(0, 21, 44, 1, (x, y, i) => { if (i < 19 || i > 24) o.c(x, y, MT.STONE, 0.3, '='); });
+      },
+      lab(b, o) {
+        const A = b.opts.color, AM = E.colorMat(A, ' .:;=#%@');
+        o.rect(13, 1, 2, 6, (x, y, i) => o.c(x, y, MT.METAL, 0.6 - i * 0.3, '|'));
+        o.rect(10, 4, 8, 1, (x, y) => o.c(x, y, MT.METAL, 0.45, '-'));
+        o.e(13, 0, '#ff3030', 4, '*', MT.METAL); o.e(14, 0, '#ff3030', 4, '*', MT.METAL);
+        o.light(14, 0.5, 14, '#ff3030', 0.8, 2);
+        for (let y = 6; y <= 16; y++) {
+          const dy = (16.5 - y) / 10.5;
+          const hw = Math.sqrt(Math.max(0, 1 - dy * dy)) * 13.5;
+          for (let x = Math.ceil(13.5 - hw); x <= Math.floor(13.5 + hw); x++) {
+            const nx = (x - 13.5) / 13.5, ny = -dy;
+            const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny * 0.6));
+            const lam = E.lambert(nx, ny, nz);
+            o.c(x, y, AM, 0.08 + lam * 0.95, (x % 4 === 0) ? '|' : null);
+          }
+        }
+        o.rect(0, 17, 28, 1, (x, y) => o.c(x, y, MT.DARK, 0.3, '='));
+        o.rect(1, 18, 26, 18, (x, y, i, j) => {
+          const nx = (i - 12.5) / 13;
+          o.c(x, y, MT.METAL, 0.15 + E.lambert(nx, 0, Math.sqrt(1 - nx * nx)) * 0.65, j % 5 === 0 ? '-' : null);
+        });
+        [[4, 19], [17, 19], [4, 24], [17, 24], [4, 29], [17, 29]].forEach(([x, y]) => o.win(x, y, 7, 4, COOL, MT.DARK));
+        o.rect(10, 29, 8, 7, (x, y, i, j) => {
+          if (i === 0 || i === 7 || j === 0) o.c(x, y, AM, 0.6, j === 0 ? '=' : '|');
+          else o.e(x, y, '#5ad0ff', 2, i === 3 || i === 4 ? '|' : ':', MT.GLASSC, 0.3);
+        });
+        o.light(14, 37, 18, '#5ad0ff', 0.55);
+      },
+      datacenter(b, o) {
+        const A = b.opts.color;
+        [[6, 15], [36, 45]].forEach(([a, z]) => {
+          o.rect(a, 0, z - a + 1, 4, (x, y, i, j) => {
+            const fan = j >= 1 && j <= 2 && (i === 2 || i === 7);
+            o.c(x, y, MT.METAL, 0.55 - i * 0.03 - j * 0.05, fan ? '@' : j === 0 ? '_' : i % 2 ? ':' : null);
+          });
+        });
+        o.rect(0, 4, 52, 2, (x, y, i, j) => o.c(x, y, MT.METAL, j === 0 ? 0.55 : 0.3, '='));
+        o.rect(0, 6, 52, 16, (x, y, i, j) => o.c(x, y, MT.DARK, 0.55 - i * 0.006, i % 3 === 0 ? '|' : null));
+        o.rect(15, 7, 22, 3, (x, y, i, j) => o.c(x, y, MT.VOID, 0, j === 1 ? null : '-'));
+        o.text(15, 36, 8, b.opts.sign, E.shade(A, 1.3), 5);
+        o.light(26, 9, 20, A, 0.55);
+        [[3, 20], [32, 49]].forEach(([a, z]) => {
+          o.rect(a, 11, z - a + 1, 9, (x, y, i, j) => {
+            const ew = z - a;
+            if (j === 0 || j === 8 || i === 0 || i === ew) o.c(x, y, MT.METAL, 0.35, j === 0 || j === 8 ? '=' : '|');
+            else if (i % 6 === 0) o.c(x, y, MT.DARK, 0.2, '|');
+            else if ((i + j) % 2 === 0) o.e(x, y, (i * 7 + j) % 5 === 0 ? '#ffb340' : '#3dff7a', 3, '.', MT.VOID, 0);
+            else o.c(x, y, MT.VOID, 0, null);
+          });
+          o.light((a + z) / 2, 21, 20, '#3dff7a', 0.35);
+        });
+        o.rect(23, 12, 7, 10, (x, y, i) => {
+          if (i === 0 || i === 6) o.c(x, y, MT.METAL, 0.45, '|');
+          else o.e(x, y, '#4ab8ff', 2, i === 3 ? '|' : ' ', MT.GLASSC, 0.2);
+        });
+        o.light(26.5, 23, 14, '#4ab8ff', 0.5);
+      },
+      library(b, o) {
+        const A = b.opts.color, AM = E.colorMat(A, ' .:;=#%');
+        for (let y = 0; y <= 7; y++) {
+          const hw = Math.min(24, 4 + y * 2.9);
+          for (let x = Math.ceil(24 - hw); x < Math.floor(24 + hw); x++) {
+            const inner = Math.abs(x - 23.5) < hw - 5 && y >= 2;
+            const left = x < 24;
+            o.c(x, y, inner ? AM : MT.STONE, inner ? 0.3 : 0.4 + (left ? 0.35 : 0.1), !inner ? (left ? '/' : '\\') : null);
+          }
+        }
+        o.e(23, 5, '#ffd56a', 6, '*', AM); o.e(24, 5, '#ffd56a', 6, '*', AM);
+        o.light(24, 5, 12, '#ffd56a', 0.5);
+        o.rect(0, 8, 48, 2, (x, y, i, j) => o.c(x, y, MT.STONE, j === 0 ? 0.75 : 0.45, j === 1 ? (i % 2 ? '|' : '_') : '='));
+        o.rect(1, 10, 46, 2, (x, y, i) => o.c(x, y, MT.STONE, 0.62 - i * 0.005));
+        o.text(2, 45, 10, b.opts.sign, null, 0, MT.DARK);
+        o.rect(1, 12, 46, 10, (x, y) => o.c(x, y, MT.DARK, 0.12));
+        [[8, 14], [35, 14]].forEach(([x, y]) => o.win(x, y, 6, 6, WARM, MT.STONE));
+        [4, 15, 32, 43].forEach((c) => o.rect(c - 1, 12, 3, 10, (x, y, i) => o.c(x, y, MT.STONE, [0.85, 0.6, 0.3][i], i === 1 ? '|' : null)));
+        o.rect(19, 13, 10, 9, (x, y, i, j) => {
+          if (j === 0) o.c(x, y, AM, 0.6, '_');
+          else if (i === 0 || i === 9) o.c(x, y, AM, 0.5, '|');
+          else o.c(x, y, MT.WOOD, 0.25 + (i === 4 || i === 5 ? 0 : 0.1), i === 4 || i === 5 ? '|' : (i + j) % 3 ? ':' : '#');
+        });
+        o.e(23, 17, '#ffd27a', 1, 'o', MT.METAL); o.e(26, 17, '#ffd27a', 1, 'o', MT.METAL);
+        for (let s = 0; s < 4; s++) o.rect(10 - s * 3, 22 + s, 28 + s * 6, 1, (x, y, i) => o.c(x, y, MT.STONE, 0.7 - s * 0.1 - (i / (28 + s * 6)) * 0.2, '_'));
+        o.e(17, 18, '#ffcf6b', 2, '¤', MT.METAL); o.e(30, 18, '#ffcf6b', 2, '¤', MT.METAL);
+        o.light(17.5, 19, 15, WARM, 0.75, 1); o.light(30.5, 19, 15, WARM, 0.75, 1);
+      },
+      workshop(b, o) {
+        const A = b.opts.color;
+        o.rect(44, 0, 5, 26, (x, y, i) => o.c(x, y, MT.BRICK, 0.6 - i * 0.12, (x + y) % 2 ? '=' : '#'));
+        o.rect(43, 0, 7, 1, (x, y) => o.c(x, y, MT.METAL, 0.5, '_'));
+        o.emit(46.5, -0.5, 'smoke'); o.emit(46.5, -0.5, 'spark');
+        for (let t = 0; t < 3; t++) {
+          const x0 = 1 + t * 14;
+          for (let i = 0; i < 14; i++) {
+            const top = 4 + Math.floor(i * 0.55);
+            for (let y = top; y <= 11; y++) {
+              if (i < 2) { if (y === top) o.c(x0 + i, y, MT.METAL, 0.5, '_'); else o.e(x0 + i, y, '#cfefff', 2, '|', MT.GLASSC, 0.3); }
+              else o.c(x0 + i, y, MT.METAL, (y === top ? 0.7 : 0.35) - i * 0.012, y === top ? '\\' : i % 2 ? '|' : null);
+            }
+          }
+          o.light(x0 + 1, 9, 10, '#cfefff', 0.35);
+        }
+        o.rect(0, 12, 44, 14, (x, y, i, j) => {
+          const joint = (i + (j % 2) * 2) % 4 === 0;
+          o.c(x, y, MT.BRICK, (joint ? 0.15 : 0.45) + (E.hash2(x, y, 5) - 0.5) * 0.15 - i * 0.004, joint ? '|' : '_');
+        });
+        o.rect(5, 13, 34, 3, (x, y, i, j) => o.c(x, y, MT.DARK, 0.15, j === 1 ? null : '-'));
+        o.text(5, 38, 14, b.opts.sign, E.shade(A, 1.3), 5);
+        o.light(22, 15, 22, A, 0.55);
+        o.rect(3, 17, 13, 9, (x, y, i, j) => {
+          if (j === 8) o.e(x, y, '#ffb050', 2, '_', MT.GLASS, 0.4);
+          else o.c(x, y, MT.METAL, 0.5 - j * 0.03, i === 0 || i === 12 ? '|' : '=');
+        });
+        o.light(9.5, 26.5, 16, WARM, 0.6);
+        o.win(29, 17, 6, 5, WARM); o.win(37, 17, 6, 5, WARM);
+        o.rect(19, 18, 7, 8, (x, y, i, j) => o.c(x, y, MT.WOOD, 0.35, j === 0 ? '_' : i === 0 || i === 6 ? '|' : i % 2 ? '|' : ':'));
+        o.e(17, 19, '#ffcf6b', 2, '¤', MT.METAL); o.light(17.5, 20, 15, WARM, 0.7, 1);
+      },
+      observatory(b, o) {
+        const A = b.opts.color, AM = E.colorMat(A, ' .:=#%');
+        for (let y = 1; y <= 15; y++) {
+          const dy = (15.5 - y) / 14.5;
+          const hw = Math.sqrt(Math.max(0, 1 - dy * dy)) * 17.5;
+          for (let x = Math.ceil(18.5 - hw); x <= Math.floor(18.5 + hw); x++) {
+            const nx = (x - 18.5) / 17.5, ny = -dy;
+            const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny * 0.7));
+            const slit = x >= 17 && x <= 20 && y < 13;
+            if (slit) o.c(x, y, MT.VOID, 0, (x + y) % 7 === 0 ? '.' : null);
+            else o.c(x, y, MT.METAL, 0.05 + E.lambert(nx, ny, nz) * 1.0, Math.abs(x - 18.5) % 5 < 1 ? '|' : null);
+          }
+        }
+        for (let s = 0; s < 6; s++) o.c(21 + s, 6 - s, MT.METAL, 0.85, '/');
+        o.e(27, 0, '#ffffff', 6, '*', MT.VOID, 0);
+        o.rect(0, 16, 38, 1, (x, y) => o.c(x, y, AM, 0.6, '='));
+        o.rect(2, 17, 34, 13, (x, y, i, j) => {
+          const joint = j % 3 === 0 || (i + (Math.floor(j / 3) % 2) * 3) % 6 === 0;
+          o.c(x, y, MT.STONE, (joint ? 0.18 : 0.5) - i * 0.008, joint ? (j % 3 === 0 ? '_' : '|') : null);
+        });
+        [[7, 20], [28, 20]].forEach(([x, y]) => {
+          o.c(x - 1, y, MT.STONE, 0.4, '('); o.c(x + 1, y, MT.STONE, 0.3, ')');
+          o.e(x, y, COOL, 2, 'o', MT.GLASSC, 0.5);
+          o.light(x + 0.5, y + 1, 12, COOL, 0.45);
+        });
+        o.rect(15, 22, 8, 8, (x, y, i, j) => {
+          if (j === 0) o.c(x, y, AM, 0.7, i === 0 ? '/' : i === 7 ? '\\' : '_');
+          else if (i === 0 || i === 7) o.c(x, y, AM, 0.5, '|');
+          else o.c(x, y, MT.WOOD, 0.3, i % 2 ? '|' : ':');
+        });
+        o.e(13, 23, '#ffcf6b', 2, '¤', MT.METAL); o.light(13.5, 24, 15, WARM, 0.7, 1);
+      }
+    };
+
+    /* ---------- 9. vegetación y objetos (pintados por profundidad) ---------- */
+    const stampList = [];
+    buildings.forEach((b) => stampList.push({ y: b.y + b.h, fn: () => STYLES[b.kind](b, builder(b)) }));
+
+    const LEAFS = { green: MT.LEAF, pink: MT.PINK, autumn: MT.AUTUMN };
+    function roundTree(tx, ty, r, kind, rr) {
+      const m = LEAFS[kind] || MT.LEAF;
+      const ryy = r * 0.5, trunkH = Math.round(r * 0.35) + 2;
+      const ccx = tx + 0.5, ccy = ty - trunkH - ryy * 0.8;
+      const lobes = [{ x: ccx, y: ccy, r }];
+      const nl = 3 + Math.floor(rr() * 3);
+      for (let i = 0; i < nl; i++) {
+        const a = rr() * Math.PI * 2;
+        lobes.push({ x: ccx + Math.cos(a) * r * 0.45, y: ccy + Math.sin(a) * ryy * 0.45, r: r * (0.5 + rr() * 0.25) });
+      }
+      const tw = r > 9 ? 3 : 2;
+      for (let y = ty - trunkH - 1; y <= ty; y++)
+        for (let i = 0; i < tw; i++) {
+          const x = tx - (tw >> 1) + i;
+          P(x, y, MT.TRUNK, 0.55 - i * 0.2, y === ty ? (i === 0 ? '/' : i === tw - 1 ? '\\' : '|') : '|', ty + 0.5);
+        }
+      for (let y = Math.floor(ccy - ryy * 1.6); y <= ccy + ryy * 1.5; y++)
+        for (let x = Math.floor(ccx - r * 1.5); x <= ccx + r * 1.5; x++) {
+          let bestH = -1, bn = null;
+          for (const L of lobes) {
+            const nx = (x + 0.5 - L.x) / L.r, ny = (y + 0.5 - L.y) / (L.r * 0.5);
+            const d2 = nx * nx + ny * ny;
+            if (d2 < 1) { const hgt = Math.sqrt(1 - d2) * L.r; if (hgt > bestH) { bestH = hgt; bn = [nx, ny, Math.sqrt(1 - d2)]; } }
+          }
+          if (!bn) continue;
+          const cl = noise3(x * 0.35 + tx, y * 0.6 + ty);
+          const lam = E.lambert(bn[0], bn[1], bn[2]);
+          const a = 0.06 + lam * 0.8 + (cl - 0.5) * 0.45 - Math.max(0, (y - ccy) / (ryy * 2)) * 0.2;
+          P(x, y, m, a, null, ty + 0.5);
+          if (inb(x, y)) T[idx(x, y)] = Math.max(T[idx(x, y)], 0);
+        }
+      for (let i = 0; i < tw; i++) { const k = idx(tx - (tw >> 1) + i, ty); if (k >= 0) solid[k] = 1; }
+      return { sx: tx + r * 0.6, sy: ty + 0.5, srx: r * 1.1, sry: r * 0.3 };
+    }
+    function pineTree(tx, ty, hgt, rr) {
+      const trunk = 2, top = ty - trunk - hgt;
+      for (let y = ty - trunk; y <= ty; y++) P(tx, y, MT.TRUNK, 0.4, '|', ty + 0.5);
+      const tiers = 4;
+      for (let y = top; y < ty - trunk; y++) {
+        const p = (y - top) / hgt, tp = (p * tiers) % 1;
+        const half = (hgt * 0.42) * (0.18 + 0.82 * (p * 0.55 + tp * 0.45));
+        for (let x = Math.ceil(tx - half); x <= Math.floor(tx + half); x++) {
+          const nx = (x - tx) / Math.max(1, half);
+          const lam = E.lambert(nx * 0.8, -0.3 + tp * 0.5, 0.6);
+          const edge = x <= Math.ceil(tx - half) ? '/' : x >= Math.floor(tx + half) ? '\\' : null;
+          P(x, y, MT.PINE, 0.05 + lam * 0.85 + (noise3(x * 0.5, y * 0.7) - 0.5) * 0.3 - tp * 0.15, edge, ty + 0.5);
+        }
+      }
+      P(tx, top - 1, MT.PINE, 0.7, '^', ty + 0.5);
+      solid[idx(tx, ty)] = 1;
+      return { sx: tx + hgt * 0.35, sy: ty + 0.5, srx: hgt * 0.5, sry: hgt * 0.15 };
+    }
+    function bush(x, y, rr) {
+      const rx2 = 3 + rr() * 2, ry2 = 1.6;
+      for (let j = -2; j <= 0; j++) for (let i = -5; i <= 5; i++) {
+        const nx = i / rx2, ny = (j + 0.5) / ry2, d = nx * nx + ny * ny;
+        if (d > 1) continue;
+        const berry = rr() < 0.08;
+        P(x + i, y + j, berry ? MT.FLOWER_R : MT.LEAF, berry ? 0.8 : 0.1 + E.lambert(nx, ny, Math.sqrt(1 - d)) * 0.8, berry ? 'o' : null, y + 0.5);
+      }
+      solid[idx(x, y)] = 1;
+    }
+    function rock(x, y, rr) {
+      const rx2 = 2 + rr() * 2.5, ry2 = 1 + rr();
+      for (let j = -2; j <= 0; j++) for (let i = -5; i <= 5; i++) {
+        const nx = i / rx2, ny = (j + 0.5) / ry2, d = nx * nx + ny * ny;
+        if (d > 1) continue;
+        P(x + i, y + j, MT.ROCK, 0.05 + E.lambert(nx, ny, Math.sqrt(1 - d)) * 0.9, null, y + 0.5);
+        solid[idx(x + i, y + j)] = 1;
+      }
+    }
+
+    const shadows = [];
+    const treeRng = E.mulberry32(seed + 5);
+    // bosque denso
+    for (let y = 2; y < H + 18; y += 3)
+      for (let x = -4; x < W + 4; x += 5) {
+        const jx = x + Math.floor(treeRng() * 5), jy = y + Math.floor(treeRng() * 3);
+        const inside = inb(jx, jy);
+        if (inside && !forest[idx(jx, jy)]) continue;
+        if (treeRng() < 0.25) continue;
+        const r = treeRng(), sr = E.mulberry32((jx * 977 + jy * 131) | 0);
+        if (r < 0.45) stampList.push({ y: jy, fn: () => shadows.push(pineTree(jx, jy, 12 + Math.floor(sr() * 10), sr)) });
+        else stampList.push({ y: jy, fn: () => shadows.push(roundTree(jx, jy, 6 + sr() * 6, r < 0.9 ? 'green' : 'autumn', sr)) });
+      }
+    // árboles sueltos en praderas
+    const freeOk = (x, y, mx, my) => {
+      for (let j = -my; j <= my; j++) for (let i = -mx; i <= mx; i++) {
+        if (!inb(x + i, y + j)) return false;
+        const k = idx(x + i, y + j);
+        if (reserve[k] || forest[k] || solid[k] || T[k] !== 0) return false;
+      }
+      return true;
+    };
+    const used = new Uint8Array(S);
+    const markUsed = (x, y, mx, my) => { for (let j = -my; j <= my; j++) for (let i = -mx; i <= mx; i++) if (inb(x + i, y + j)) used[idx(x + i, y + j)] = 1; };
+    const meadowTrees = Math.round(S / 900);
+    for (let n = 0, tries = 0; n < meadowTrees && tries < meadowTrees * 30; tries++) {
+      const x = 10 + Math.floor(rng() * (W - 20)), y = 20 + Math.floor(rng() * (H - 26));
+      if (!freeOk(x, y, 3, 2) || used[idx(x, y)]) continue;
+      const kind = rng(), sr = E.mulberry32((x * 31 + y * 7) | 0);
+      const near = Math.hypot(x - cx, (y - cy) * 1.8) < 110;
+      markUsed(x, y, 12, 6);
+      if (kind < 0.3) stampList.push({ y, fn: () => shadows.push(pineTree(x, y, 12 + Math.floor(sr() * 9), sr)) });
+      else stampList.push({ y, fn: () => shadows.push(roundTree(x, y, 6 + sr() * 5, near && kind > 0.8 ? 'pink' : kind > 0.88 ? 'autumn' : 'green', sr)) });
       n++;
     }
-    // árboles en el borde del bosque para darle volumen
-    for (let tries = 0; tries < S / 40; tries++) {
-      const x = Math.floor(rng() * (W - 7)), y = Math.floor(rng() * (H - 4));
-      const k = idx(x + 2, y + 2);
-      if (T[k] !== 1 || forestDepth[k] > 0) continue;
-      const spr = E.genTree(rng, rng() < 0.5 ? 'pine' : rng() < 0.5 ? 'big' : 'green');
-      let ok = true;
-      for (let j = 0; j < spr.h && ok; j++) for (let i = 0; i < spr.w; i++) { const kk = idx(x + i, y + j); if (T[kk] !== 1 && T[kk] !== 0 || reserve[kk] || occ[kk] >= 0) { ok = false; break; } }
-      if (!ok) continue;
-      stamp(spr, x, y, true, (kk) => T[kk] === 1 || T[kk] === 0);
-    }
-    // arbustos y rocas
-    for (let tries = 0; tries < S / 25; tries++) {
-      const x = 1 + Math.floor(rng() * (W - 4)), y = 1 + Math.floor(rng() * (H - 2));
-      const spr = rng() < 0.6 ? E.genBush(rng) : E.genRock(rng);
-      let ok = true;
-      for (let i = -1; i <= spr.w; i++) for (let j = -1; j <= 1; j++) { const xx = x + i, yy = y + j; if (!inb(xx, yy) || T[idx(xx, yy)] !== 0 || solid[idx(xx, yy)] || reserve[idx(xx, yy)]) ok = false; }
-      if (!ok || rng() < 0.55) continue;
-      stamp(spr, x, y, true);
-      reserveRect(x, y, spr.w, 1, 0);
+    for (let n = 0, tries = 0; n < S / 700 && tries < 20000; tries++) {
+      const x = 8 + Math.floor(rng() * (W - 16)), y = 8 + Math.floor(rng() * (H - 16));
+      if (!freeOk(x, y, 6, 2) || used[idx(x, y)]) continue;
+      markUsed(x, y, 7, 2);
+      const sr = E.mulberry32((x * 13 + y * 101) | 0), isRock = rng() < 0.4;
+      stampList.push({ y, fn: () => (isRock ? rock(x, y, sr) : bush(x, y, sr)) });
+      n++;
     }
 
-    /* ---------- 8. objetos interactivos ---------- */
-    function putSign(x, y, type, title, text, opts) {
-      const k = idx(x, y), k2 = idx(x, y + 1);
-      bgB[k] = opts && opts.color ? opts.color : C.wood; chA[k] = opts && opts.glyph ? opts.glyph : '═'; fgA[k] = opts && opts.fg ? opts.fg : C.woodDark;
-      if (opts && opts.full) bgT[k] = bgB[k];
-      chA[k2] = '│'; fgA[k2] = opts && opts.post ? opts.post : '#5a3e28';
-      solid[k] = solid[k2] = 1;
-      objects.push(Object.assign({ type, title, text, cells: [[x, y], [x, y + 1]] }, opts || {}));
-    }
-    putSign(cx + 4, cy + 3, 'sign', 'Cartel', 'welcome');
-    // tablón de CV (oeste de la plaza)
-    {
-      const x0 = cx - 9, y0 = cy - 1;
-      for (let i = 0; i < 3; i++) {
-        const k = idx(x0 + i, y0);
-        bgT[k] = bgB[k] = '#7a5a3a'; chA[k] = ['≡', '▤', '≡'][i]; fgA[k] = '#efe6d0'; solid[k] = 1;
-      }
-      [x0, x0 + 2].forEach((xx) => { const k = idx(xx, y0 + 1); chA[k] = '│'; fgA[k] = '#5a3e28'; solid[k] = 1; });
-      objects.push({ type: 'board', title: 'Tablón · CV', cells: [[x0, y0], [x0 + 1, y0], [x0 + 2, y0], [x0, y0 + 1], [x0 + 2, y0 + 1]] });
-    }
-    // buzón de contacto (este de la plaza)
-    {
-      const x = cx + 9, y = cy - 1;
-      const k = idx(x, y), k2 = idx(x, y + 1);
-      bgT[k] = bgB[k] = '#c0392b'; chA[k] = '▬'; fgA[k] = '#f4e6c8';
-      chA[k2] = '┃'; fgA[k2] = '#4a4a52';
-      solid[k] = solid[k2] = 1;
-      objects.push({ type: 'mail', title: 'Buzón · Contacto', cells: [[x, y], [x, y + 1]] });
-    }
-    // farolas a lo largo de los caminos
+    // farolas a lo largo de los caminos y alrededor de la plaza
     const lamps = [];
+    function lampPost(lx, ly) {
+      stampList.push({
+        y: ly, fn: () => {
+          for (let y = ly - 6; y <= ly; y++) P(lx, y, MT.DARK, 0.45, y === ly ? '^' : '|', ly + 0.5);
+          P(lx - 1, ly - 7, MT.DARK, 0.4, '[', ly + 0.5); P(lx + 1, ly - 7, MT.DARK, 0.3, ']', ly + 0.5);
+          const k = P(lx, ly - 7, MT.GLASS, 0.9, 'o', ly + 0.5); EM(k, '#ffd890', 2);
+          P(lx, ly - 8, MT.DARK, 0.5, '_', ly + 0.5);
+          solid[idx(lx, ly)] = 1;
+        }
+      });
+      lamps.push({ x: lx, y: ly - 7 });
+      light(lx + 0.5, ly - 6.5, 26, '#ffbe6a', 0.95, 1);
+    }
     allPaths.forEach((p) => {
-      for (let i = 8; i < p.length - 4; i += 13) {
+      for (let i = 20; i < p.length - 10; i += 34) {
         const [x, y] = p[i];
-        for (const side of [2, -2, 3, -3]) {
+        for (const side of [7, -7, 8, -8]) {
           const lx = x + side;
-          if (!inb(lx, y) || !inb(lx, y - 1)) continue;
-          const k = idx(lx, y), ku = idx(lx, y - 1);
-          if (T[k] !== 0 || T[ku] !== 0 || solid[k] || solid[ku] || occ[k] >= 0) continue;
-          if (lamps.some((l) => Math.abs(l.x - lx) < 6 && Math.abs(l.y - y) < 4)) break;
-          chA[ku] = '◆'; fgA[ku] = '#ffe1a0'; chA[k] = '┃'; fgA[k] = '#2c2f38';
-          solid[k] = solid[ku] = 1;
-          lamps.push({ x: lx, y: y - 1 });
-          glows.push({ x: lx + 0.5, y: y - 0.5, c: '#ffcf6b', r: 4.5, lamp: true });
+          if (!freeOk(lx, y, 1, 1)) continue;
+          if (lamps.some((l) => Math.abs(l.x - lx) < 20 && Math.abs(l.y - y) < 10)) break;
+          lampPost(lx, y);
           break;
         }
       }
     });
+    [[-24, -8], [24, -8], [-24, 10], [24, 10]].forEach(([dx, dy]) => {
+      const lx = cx + dx, ly = cy + dy;
+      if (!isPath[idx(lx, ly)]) { solid[idx(lx, ly)] = 1; lampPost(lx, ly); }
+    });
 
-    /* ---------- 9. accesibilidad y coleccionables ---------- */
-    const spawn = { x: cx, y: cy + 3 };
+    // objetos interactivos
+    function sign(x, y) {
+      stampList.push({
+        y: y, fn: () => {
+          for (let i = -3; i <= 3; i++) for (let j = -4; j <= -2; j++) P(x + i, y + j, MT.WOOD, 0.55 - i * 0.04 - (j === -2 ? 0.15 : 0), j === -3 ? (i === 0 ? '?' : '=') : j === -4 ? '_' : '-', y + 0.5);
+          P(x, y - 1, MT.WOOD, 0.35, '|', y + 0.5); P(x, y, MT.WOOD, 0.3, '|', y + 0.5);
+        }
+      });
+      for (let i = -3; i <= 3; i++) solid[idx(x + i, y)] = 1;
+      objects.push({ type: 'sign', title: 'Cartel', cells: [[x, y]], r: 5 });
+    }
+    sign(cx + 13, cy + 10);
+    {
+      const x0 = cx - 26, y0 = cy + 1;
+      stampList.push({
+        y: y0, fn: () => {
+          for (let i = 0; i < 11; i++) for (let j = -6; j <= -2; j++) {
+            const edge = i === 0 || i === 10 || j === -6 || j === -2;
+            const paper = !edge && (i === 2 || i === 3 || i === 6 || i === 7 || i === 8) && j !== -4;
+            P(x0 + i, y0 + j, edge ? MT.WOOD : paper ? MT.PLASTER : MT.WOOD, edge ? 0.4 : paper ? 0.85 : 0.25, edge ? (j === -6 || j === -2 ? '=' : '|') : paper ? (j === -5 ? '~' : '-') : null, y0 + 0.5);
+          }
+          P(x0 + 1, y0 - 1, MT.WOOD, 0.35, '|', y0 + 0.5); P(x0 + 9, y0 - 1, MT.WOOD, 0.3, '|', y0 + 0.5);
+          P(x0 + 1, y0, MT.WOOD, 0.35, '|', y0 + 0.5); P(x0 + 9, y0, MT.WOOD, 0.3, '|', y0 + 0.5);
+        }
+      });
+      for (let i = 0; i < 11; i++) solid[idx(x0 + i, y0)] = 1;
+      objects.push({ type: 'board', title: 'Tablón · CV', cells: [[x0 + 5, y0]], r: 6 });
+    }
+    {
+      const x = cx + 26, y = cy + 1;
+      stampList.push({
+        y: y, fn: () => {
+          for (let i = -1; i <= 1; i++) for (let j = -4; j <= -2; j++) P(x + i, y + j, MT.FLOWER_R, j === -4 ? 0.75 : 0.5 - i * 0.12, j === -3 && i === 0 ? '=' : j === -4 ? '_' : null, y + 0.5);
+          P(x, y - 1, MT.DARK, 0.45, '|', y + 0.5); P(x, y, MT.DARK, 0.4, '|', y + 0.5);
+          P(x + 2, y - 4, MT.FLOWER_Y, 0.8, '>', y + 0.5);
+        }
+      });
+      for (let i = -1; i <= 1; i++) solid[idx(x + i, y)] = 1;
+      objects.push({ type: 'mail', title: 'Buzón · Contacto', cells: [[x, y]], r: 4 });
+    }
+
+    stampList.sort((a, b) => a.y - b.y).forEach((s) => s.fn());
+
+    /* ---------- 10. sombras proyectadas (luna desde arriba-izquierda) ---------- */
+    const isGround = (k) => dep[k] < -1e8;
+    shadows.forEach((s) => {
+      for (let y = Math.floor(s.sy - s.sry - 1); y <= s.sy + s.sry + 1; y++)
+        for (let x = Math.floor(s.sx - s.srx * 1.2); x <= s.sx + s.srx * 1.2; x++) {
+          if (!inb(x, y)) continue;
+          const k = idx(x, y);
+          if (!isGround(k)) continue;
+          const d = ((x - s.sx) / s.srx) ** 2 + ((y - s.sy) / s.sry) ** 2;
+          if (d < 1) alb[k] *= 0.45 + d * 0.3;
+        }
+    });
+    buildings.forEach((b) => {
+      for (let y = b.y + 2; y < b.y + b.h + 4; y++)
+        for (let x = b.x + 6; x < b.x + b.w + 9; x++) {
+          if (!inb(x, y)) continue;
+          const k = idx(x, y);
+          if (!isGround(k)) continue;
+          const sxx = x - 6, syy = y - 3;
+          if (inb(sxx, syy) && occ[idx(sxx, syy)] === b.bi) alb[k] *= 0.42;
+        }
+    });
+
+    /* ---------- 11. accesibilidad (personaje de 3 celdas de ancho) ---------- */
+    const walk = new Uint8Array(S);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const k = idx(x, y); walk[k] = !solid[k - 1] && !solid[k] && !solid[k + 1] ? 1 : 0; }
+    const spawn = { x: cx, y: cy + 9 };
     const reach = new Uint8Array(S);
     {
       const q = [idx(spawn.x, spawn.y)]; reach[q[0]] = 1;
       for (let h = 0; h < q.length; h++) {
         const k = q[h], x = k % W, y = (k / W) | 0;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue;
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + a, ny = y + b; if (!inb(nx, ny)) continue;
           const nk = idx(nx, ny);
-          if (!reach[nk] && !solid[nk]) { reach[nk] = 1; q.push(nk); }
+          if (!reach[nk] && walk[nk]) { reach[nk] = 1; q.push(nk); }
         }
       }
     }
     const bytes = [];
-    const pathDist = (x, y) => { let m = 99; for (let j = -4; j <= 4; j++) for (let i = -7; i <= 7; i++) if (inb(x + i, y + j) && isPath[idx(x + i, y + j)]) m = Math.min(m, Math.abs(i) + Math.abs(j)); return m; };
-    for (let tries = 0; tries < 6000 && bytes.length < 8; tries++) {
-      const x = 4 + Math.floor(rng() * (W - 8)), y = 3 + Math.floor(rng() * (H - 6));
+    for (let tries = 0; tries < 20000 && bytes.length < 8; tries++) {
+      const x = 12 + Math.floor(rng() * (W - 24)), y = 10 + Math.floor(rng() * (H - 20));
       const k = idx(x, y);
-      if (!reach[k] || T[k] !== 0 || solid[k]) continue;
-      if (pathDist(x, y) < 5 && tries < 4000) continue;
-      if (bytes.some((b) => Math.hypot(b.x - x, (b.y - y) * 1.8) < 22)) continue;
+      if (!reach[k] || T[k] !== 0 || dep[k] > -1e8) continue;
+      let nearPath = false;
+      for (let j = -6; j <= 6 && !nearPath; j += 2) for (let i = -14; i <= 14; i += 2) if (inb(x + i, y + j) && isPath[idx(x + i, y + j)]) { nearPath = true; break; }
+      if (nearPath && tries < 15000) continue;
+      if (bytes.some((b) => Math.hypot(b.x - x, (b.y - y) * 1.8) < 60)) continue;
       bytes.push({ x, y, id: bytes.length });
     }
 
-    /* ---------- 10. minimapa ---------- */
+    /* ---------- 12. minimapa ---------- */
+    const mini = new Array(S);
     for (let k = 0; k < S; k++) {
       const t = T[k];
-      mini[k] = occ[k] >= 0 ? null : t === 1 ? '#0c2a16' : t === 2 ? '#1f5f95' : t === 4 || t === 6 ? '#8a6a48' : t === 5 ? '#6a6e7c' : t === 3 ? '#6a5a3a' : solid[k] ? '#245a2c' : '#1d4428';
+      mini[k] = t === 7 ? null : t === 1 ? '#0b2414' : t === 2 ? '#1d5b92' : t === 4 || t === 6 ? '#8a6a48' : t === 5 || t === 8 ? '#5e6270' : t === 3 ? '#6a5a3a' : dep[k] > -1e8 ? '#1f4a26' : '#18361f';
     }
-    buildings.forEach((b) => { for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) if (occ[idx(b.x + i, b.y + j)] >= 0) mini[idx(b.x + i, b.y + j)] = b.color; });
+    buildings.forEach((b) => { for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) if (occ[idx(b.x + i, b.y + j)] === b.bi) mini[idx(b.x + i, b.y + j)] = b.color; });
 
     return {
-      W, H, cx, cy, bgT, bgB, chA, fgA, solid, water, T, occ, mini,
-      buildings, objects, anims, emitters, glows, doorMap, spawn, bytes, pier, lamps, reach, seed, house, allPaths
+      W, H, cx, cy, mat, alb, fch, dep, emT, emR, emG, emB, solid, walk, occ, T, mini,
+      buildings, objects, lights, emitters, doorMap, spawn, bytes, pier, lamps, reach, seed
     };
   };
 })();

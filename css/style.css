@@ -1,5 +1,5 @@
 :root {
-  --bg: #08110c;
+  --bg: #020403;
   --panel: rgba(9, 13, 18, 0.94);
   --line: #2b3a3a;
   --fg: #d8e2dc;
@@ -21,9 +21,10 @@ html, body {
 button, a { font-family: inherit; }
 .hidden { display: none !important; }
 
-#world { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: pointer; image-rendering: pixelated; }
+#world { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: pointer; background: #000; }
+#btn-rain.off { opacity: .45; text-decoration: line-through; }
 #vignette { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%); }
-#scanlines { position: fixed; inset: 0; pointer-events: none; opacity: 0.18; mix-blend-mode: multiply;
+#scanlines { position: fixed; inset: 0; pointer-events: none; opacity: 0.1; mix-blend-mode: multiply;
   background: repeating-linear-gradient(to bottom, transparent 0, transparent 2px, rgba(0, 0, 0, 0.55) 3px, transparent 4px); }
 
 /* ---------- HUD ---------- */

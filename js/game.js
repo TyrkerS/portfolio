@@ -1,5 +1,5 @@
 /* ==========================================================================
-   JUEGO — render, movimiento, interacción, paneles, vista rápida y extras
+   JUEGO — personaje, movimiento, luces dinámicas, clima, paneles y extras
    ========================================================================== */
 (function () {
   'use strict';
@@ -8,228 +8,162 @@
   const clamp = E.clamp;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const store = {
-    get(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } },
+    get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* sin almacenamiento */ } }
   };
+  const ASPECT = 1.85;
 
   const world = E.generateWorld(D);
   const { W, H } = world;
   const idx = (x, y) => y * W + x;
   const inb = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
-  const walkable = (x, y) => inb(x, y) && !world.solid[idx(x, y)];
+  const canWalk = (x, y) => inb(x, y) && world.walk[idx(x, y)] === 1;
 
-  /* ---------------- canvas y tamaño de celda ---------------- */
+  /* ---------------- canvas ---------------- */
   const canvas = $('#world');
   const ctx = canvas.getContext('2d', { alpha: false });
-  let dpr = 1, CW = 16, CH = 30, glyphs, glyphsB, zoom = 1;
-  const CHUNK = 16, chunks = new Map();
-  let maxChunks = 80, isMobile = false;
+  const R = new E.Renderer(world);
+  let dpr = 1, CW = 12, CH = 22, zoom = 1, isMobile = false;
 
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = window.innerWidth, h = window.innerHeight;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     isMobile = w < 761;
-    let base = isMobile ? w / 34 : w / 96;
-    base = clamp(base, isMobile ? 9 : 10, 17) * zoom;
-    CW = Math.max(6, Math.round(base * dpr));
-    CH = Math.round(CW * 1.85);
-    glyphs = new E.GlyphCache(CW, CH, false);
-    glyphsB = new E.GlyphCache(CW, CH, true);
-    chunks.clear();
-    const cols = Math.ceil(canvas.width / (CHUNK * CW)) + 2, rows = Math.ceil(canvas.height / (CHUNK * CH)) + 2;
-    maxChunks = cols * rows * 2;
-    glowCache.clear();
+    let base = isMobile ? w / 74 : w / 175;
+    base = clamp(base, isMobile ? 4.6 : 6, 9) * zoom;
+    CW = Math.max(4, Math.round(base * dpr));
+    CH = Math.round(CW * ASPECT);
+    R.setCell(CW, CH);
     snapCamera();
-  }
-
-  /* ---------------- chunks estáticos (cacheados) ---------------- */
-  const FOREST = E.COLORS.forestBg, FFG = E.COLORS.forestFg;
-  function drawStaticCell(g, wx, wy, x, y) {
-    let t, b, c, f;
-    if (inb(wx, wy)) {
-      const k = idx(wx, wy);
-      t = world.bgT[k]; b = world.bgB[k]; c = world.chA[k]; f = world.fgA[k];
-    } else {
-      const hsh = E.hash2(wx, wy, 5);
-      t = b = FOREST[2];
-      c = hsh < 0.5 ? '♣' : hsh < 0.85 ? '♠' : null;
-      f = E.shade(FFG[Math.floor(hsh * 997) % 5], 0.6);
-    }
-    g.fillStyle = t;
-    if (t === b) g.fillRect(x, y, CW, CH);
-    else {
-      const hh = CH >> 1;
-      g.fillRect(x, y, CW, hh); g.fillStyle = b; g.fillRect(x, y + hh, CW, CH - hh);
-    }
-    if (c) g.drawImage(glyphs.get(c, f), x, y);
-  }
-  function getChunk(cx, cy) {
-    const key = cx + ',' + cy;
-    let c = chunks.get(key);
-    if (c) { chunks.delete(key); chunks.set(key, c); return c; }
-    c = document.createElement('canvas');
-    c.width = CHUNK * CW; c.height = CHUNK * CH;
-    const g = c.getContext('2d');
-    for (let j = 0; j < CHUNK; j++) for (let i = 0; i < CHUNK; i++) drawStaticCell(g, cx * CHUNK + i, cy * CHUNK + j, i * CW, j * CH);
-    chunks.set(key, c);
-    if (chunks.size > maxChunks) chunks.delete(chunks.keys().next().value);
-    return c;
-  }
-
-  /* ---------------- brillos (luz aditiva) ---------------- */
-  const glowCache = new Map();
-  function glowSprite(color) {
-    let c = glowCache.get(color);
-    if (c) return c;
-    c = document.createElement('canvas'); c.width = c.height = 64;
-    const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    const [r, gg, b] = E.rgb(color);
-    gr.addColorStop(0, `rgba(${r},${gg},${b},0.55)`);
-    gr.addColorStop(0.35, `rgba(${r},${gg},${b},0.18)`);
-    gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
-    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    glowCache.set(color, c);
-    return c;
   }
 
   /* ---------------- estado ---------------- */
   const st = {
-    x: world.spawn.x, y: world.spawn.y, px: world.spawn.x, py: world.spawn.y, mt: 1, md: 0.09,
+    x: world.spawn.x, y: world.spawn.y, dir: 'down', step: 0, cool: 0, moving: 0,
     path: [], keys: [], run: false, cam: { x: 0, y: 0 }, mode: 'intro', t: 0,
-    lastDoor: -1, arrive: null, near: null, nearB: null, hint: '', idle: 0, moved: false,
+    lastDoor: -1, arrive: null, near: null, nearB: null, hint: '', moved: false,
     bytes: store.get('pf_bytes', []), fish: store.get('pf_fish', []), visited: store.get('pf_visited', []),
-    labels: [], panel: null, panelProject: -1
+    rain: store.get('pf_rain', true), labels: [], panel: null, panelProject: -1
   };
   const particles = [];
   window.__game = { st, world };
 
-  function snapCamera() {
-    const t = camTarget();
-    st.cam.x = t.x; st.cam.y = t.y;
-  }
   function camTarget() {
     let fx, fy;
     if (st.mode === 'intro') {
-      const a = st.t * 0.07;
-      fx = world.cx + Math.cos(a) * 22; fy = world.cy - 4 + Math.sin(a * 1.3) * 8;
-    } else {
-      const e = ease(st.mt);
-      fx = st.px + (st.x - st.px) * e; fy = st.py + (st.y - st.py) * e;
-    }
+      const a = st.t * 0.06;
+      fx = world.cx + Math.cos(a) * 60; fy = world.cy - 10 + Math.sin(a * 1.3) * 22;
+    } else { fx = st.x + 0.5; fy = st.y - 2; }
     const vw = canvas.width, vh = canvas.height;
-    let x = (fx + 0.5) * CW - vw / 2, y = (fy + 0.5) * CH - vh / 2;
+    let x = fx * CW - vw / 2, y = fy * CH - vh / 2;
     const ww = W * CW, wh = H * CH;
     x = ww > vw ? clamp(x, 0, ww - vw) : (ww - vw) / 2;
     y = wh > vh ? clamp(y, 0, wh - vh) : (wh - vh) / 2;
     return { x, y };
   }
-  const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+  function snapCamera() { const t = camTarget(); st.cam.x = t.x; st.cam.y = t.y; }
 
-  /* ---------------- búsqueda de caminos (BFS) ---------------- */
-  function bfs(goal, maxN) {
+  /* ---------------- búsqueda de caminos (BFS 8 direcciones) ---------------- */
+  const DIR8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  function bfs(goal) {
     const S = W * H, prev = new Int32Array(S).fill(-2);
     const s0 = idx(st.x, st.y);
     prev[s0] = -1;
     const q = [s0];
-    for (let h = 0; h < q.length && h < (maxN || S); h++) {
+    for (let h = 0; h < q.length; h++) {
       const k = q[h], x = k % W, y = (k / W) | 0;
-      if (goal(x, y) && k !== s0) {
+      if (k !== s0 && goal(x, y)) {
         const out = []; let c = k;
         while (c !== s0) { out.push([c % W, (c / W) | 0]); c = prev[c]; }
         return out.reverse();
       }
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const [dx, dy] of DIR8) {
         const nx = x + dx, ny = y + dy;
-        if (!inb(nx, ny)) continue;
+        if (!canWalk(nx, ny)) continue;
+        if (dx && dy && (!canWalk(x + dx, y) || !canWalk(x, y + dy))) continue;
         const nk = idx(nx, ny);
-        if (prev[nk] !== -2 || world.solid[nk]) continue;
+        if (prev[nk] !== -2) continue;
         prev[nk] = k; q.push(nk);
       }
     }
     return null;
   }
-  const adjacentTo = (cells) => (x, y) => cells.some(([cx, cy]) => Math.abs(cx - x) <= 1 && Math.abs(cy - y) <= 1 && !(cx === x && cy === y));
-
+  const nearObj = (o, x, y) => o.cells.some(([cx, cy]) => Math.hypot(cx - x, (cy - y) * ASPECT) <= o.r + 1.5);
   function goToBuilding(b) {
-    if (st.x === b.door.x && st.y === b.door.y) { openBuilding(b); return; }
-    const p = bfs((x, y) => x === b.door.x && y === b.door.y);
+    const d = b.door;
+    if (Math.abs(st.x - d.x) <= 2 && st.y === d.y) { openBuilding(b); return; }
+    const p = bfs((x, y) => y === d.y && Math.abs(x - d.x) <= 1);
     if (p) { st.path = p; st.arrive = null; st.lastDoor = -1; }
   }
   function goToObject(o) {
-    const goal = o.onTile ? (x, y) => o.cells.some(([cx, cy]) => cx === x && cy === y) : adjacentTo(o.cells);
-    if (goal(st.x, st.y)) { interactObject(o); return; }
-    const p = bfs(goal);
+    if (nearObj(o, st.x, st.y)) { interactObject(o); return; }
+    const p = bfs((x, y) => nearObj(o, x, y));
     if (p) { st.path = p; st.arrive = o; }
   }
   function goToCell(x, y) {
     if (!inb(x, y)) return;
-    let tx = x, ty = y;
-    if (!walkable(x, y)) {
-      let best = null, bd = 1e9;
-      for (let j = -3; j <= 3; j++) for (let i = -4; i <= 4; i++) {
-        if (!walkable(x + i, y + j) || !world.reach[idx(x + i, y + j)]) continue;
-        const d = i * i + j * j * 3;
-        if (d < bd) { bd = d; best = [x + i, y + j]; }
-      }
-      if (!best) return;
-      [tx, ty] = best;
+    let best = null, bd = 1e9;
+    for (let j = -6; j <= 6; j++) for (let i = -10; i <= 10; i++) {
+      if (!canWalk(x + i, y + j) || !world.reach[idx(x + i, y + j)]) continue;
+      const d = i * i + j * j * 3.4;
+      if (d < bd) { bd = d; best = [x + i, y + j]; }
     }
-    if (tx === st.x && ty === st.y) return;
-    const p = bfs((a, b) => a === tx && b === ty);
+    if (!best || (best[0] === st.x && best[1] === st.y)) return;
+    const p = bfs((a, b) => a === best[0] && b === best[1]);
     if (p) { st.path = p; st.arrive = null; }
   }
 
   /* ---------------- movimiento ---------------- */
-  const DIRS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0], W: [0, -1], S: [0, 1], A: [-1, 0], D: [1, 0] };
-  function tryMove(nx, ny) {
-    if (!walkable(nx, ny)) return false;
-    st.px = st.x; st.py = st.y; st.x = nx; st.y = ny; st.mt = 0;
-    st.moved = true; st.idle = 0;
-    if (Math.random() < 0.5) particles.push({ x: st.px + 0.5, y: st.py + 0.8, vx: (Math.random() - 0.5) * 0.6, vy: -0.2, life: 0.45, max: 0.45, ch: '.', c: '#9a8a70' });
-    return true;
+  const DIRS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
+  function keyDir() {
+    let dx = 0, dy = 0;
+    st.keys.forEach((k) => { const d = DIRS[k]; if (d) { dx += d[0]; dy += d[1]; } });
+    return dx || dy ? [Math.sign(dx), Math.sign(dy)] : null;
+  }
+  function tryMove(dx, dy) {
+    let nx = st.x + dx, ny = st.y + dy;
+    if (dx && dy && !(canWalk(nx, ny) && canWalk(st.x + dx, st.y) && canWalk(st.x, st.y + dy))) {
+      if (canWalk(st.x + dx, st.y)) { ny = st.y; dy = 0; } else if (canWalk(st.x, st.y + dy)) { nx = st.x; dx = 0; } else return false;
+    }
+    if (!canWalk(nx, ny)) return false;
+    st.dir = dx > 0 ? 'right' : dx < 0 ? 'left' : dy < 0 ? 'up' : 'down';
+    st.x = nx; st.y = ny; st.step++; st.moving = 0.18; st.moved = true;
+    if (st.step % 4 === 0) particles.push({ x: st.x + 0.5 - dx, y: st.y + 0.3, vx: -dx * 2, vy: -0.5, life: 0.35, max: 0.35, ch: '.', c: [0.6, 0.5, 0.4], mode: 1 });
+    return { dx, dy };
   }
   function onStep() {
+    world.bytes.forEach((b) => { if (Math.abs(b.x - st.x) <= 1 && Math.abs(b.y - st.y) <= 1 && st.bytes.indexOf(b.id) < 0) collectByte(b); });
     const k = idx(st.x, st.y);
-    // coleccionables
-    world.bytes.forEach((b) => {
-      if (b.x === st.x && b.y === st.y && st.bytes.indexOf(b.id) < 0) collectByte(b);
-    });
-    // puertas
     const b = world.doorMap.get(k);
-    if (b) { if (st.lastDoor !== k) { st.lastDoor = k; st.path.length = 0; openBuilding(b); return; } }
+    if (b) { if (st.lastDoor !== b.bi) { st.lastDoor = b.bi; st.path.length = 0; openBuilding(b); return; } }
     else st.lastDoor = -1;
     if (!st.path.length && st.arrive) { const o = st.arrive; st.arrive = null; interactObject(o); }
     updateNear();
   }
   function updateNear() {
-    st.near = null;
-    for (const o of world.objects) {
-      const ok = o.onTile ? o.cells.some(([cx, cy]) => cx === st.x && cy === st.y) : adjacentTo(o.cells)(st.x, st.y);
-      if (ok) { st.near = o; break; }
-    }
+    st.near = world.objects.find((o) => nearObj(o, st.x, st.y)) || null;
     st.nearB = null;
     let bd = 1e9;
     for (const b of world.buildings) {
-      const d = Math.abs(b.door.x - st.x) + Math.abs(b.door.y - st.y) * 1.8;
-      if (d < 9 && d < bd) { bd = d; st.nearB = b; }
+      const d = Math.abs(b.door.x - st.x) + Math.abs(b.door.y - st.y) * ASPECT;
+      if (d < 22 && d < bd) { bd = d; st.nearB = b; }
     }
     updateHint();
   }
   function interact() {
     if (st.mode !== 'play') return;
-    const k = idx(st.x, st.y);
-    const b = world.doorMap.get(k);
+    const b = world.doorMap.get(idx(st.x, st.y));
     if (b) return openBuilding(b);
     if (st.near) return interactObject(st.near);
     if (st.nearB) return goToBuilding(st.nearB);
   }
 
-  /* ---------------- pistas en pantalla ---------------- */
+  /* ---------------- pistas ---------------- */
   function setHint(html, act) {
-    const el = $('#hint');
     if (st.hint === html) return;
     st.hint = html;
+    const el = $('#hint');
     el.innerHTML = html;
     el.classList.toggle('act', !!act);
   }
@@ -245,52 +179,66 @@
     } else if (!st.moved) {
       setHint(tap ? 'Toca el mapa para moverte · toca un edificio para entrar' : 'Muévete con <kbd>←↑↓→</kbd> o <kbd>WASD</kbd> · clic para ir · <kbd>Shift</kbd> correr · <kbd>Q</kbd> vista rápida');
     } else {
-      const left = PROJ.length - st.visited.filter((v) => v >= 0).length;
+      const left = PROJ.length - st.visited.length;
       setHint(left > 0 ? `Cada edificio es un proyecto · te quedan <b>${left}</b> por visitar` : '¡Has visto todos los proyectos! Busca los <b>◆ bytes</b> escondidos o ve a pescar al muelle');
     }
   }
+
+  /* ---------------- ambiente: luciérnagas, polillas, lluvia ---------------- */
+  const fireflies = [];
+  (function () {
+    const rng = E.mulberry32(world.seed + 3), n = E.makeNoise(world.seed + 11);
+    let tries = 0;
+    while (fireflies.length < 70 && tries++ < 20000) {
+      const x = Math.floor(rng() * W), y = Math.floor(rng() * H);
+      const t = world.T[idx(x, y)];
+      if (t !== 0 && t !== 1) continue;
+      fireflies.push({ hx: x, hy: y, x, y, ph: rng() * 100, n });
+    }
+  })();
+  const drops = [];
 
   /* ---------------- actualización ---------------- */
   function update(dt) {
     st.t += dt;
     if (st.mode === 'play') {
-      if (st.mt < 1) {
-        st.mt = Math.min(1, st.mt + dt / st.md);
-        if (st.mt >= 1) onStep();
-      }
-      if (st.mt >= 1) {
-        const kd = st.keys.length ? DIRS[st.keys[st.keys.length - 1]] : null;
-        if (kd) {
-          st.path.length = 0; st.arrive = null;
-          st.md = st.run ? 0.055 : 0.09;
-          tryMove(st.x + kd[0], st.y + kd[1]);
-        } else if (st.path.length) {
+      st.cool -= dt; st.moving = Math.max(0, st.moving - dt);
+      if (st.cool <= 0) {
+        const kd = keyDir();
+        let mv = null;
+        if (kd) { st.path.length = 0; st.arrive = null; mv = tryMove(kd[0], kd[1]); if (!mv) st.dir = kd[0] > 0 ? 'right' : kd[0] < 0 ? 'left' : kd[1] < 0 ? 'up' : 'down'; }
+        else if (st.path.length) {
           const [nx, ny] = st.path.shift();
-          st.md = st.path.length > 30 ? 0.04 : st.path.length > 12 ? 0.06 : 0.075;
-          if (!tryMove(nx, ny)) st.path.length = 0;
-        } else st.idle += dt;
+          mv = tryMove(nx - st.x, ny - st.y);
+          if (!mv) st.path.length = 0;
+        }
+        if (mv) {
+          let c = mv.dy ? (mv.dx ? 0.075 : 0.07) : 0.04;
+          if (st.run || st.path.length > 40) c *= 0.6;
+          st.cool = c;
+          onStep();
+        }
       }
     }
-    // cámara suave
     const t = camTarget();
-    const k = st.mode === 'intro' ? 1 : Math.min(1, dt * 9);
+    const k = st.mode === 'intro' ? 1 : Math.min(1, dt * 7);
     st.cam.x += (t.x - st.cam.x) * k; st.cam.y += (t.y - st.cam.y) * k;
 
-    // emisores (humo y fuente) solo cerca de la vista
-    const vx0 = st.cam.x / CW - 10, vx1 = (st.cam.x + canvas.width) / CW + 10;
-    const vy0 = st.cam.y / CH - 10, vy1 = (st.cam.y + canvas.height) / CH + 10;
+    const vx0 = st.cam.x / CW - 20, vx1 = (st.cam.x + canvas.width) / CW + 20;
+    const vy0 = st.cam.y / CH - 12, vy1 = (st.cam.y + canvas.height) / CH + 12;
     world.emitters.forEach((e) => {
       if (e.x < vx0 || e.x > vx1 || e.y < vy0 || e.y > vy1) return;
       e.t -= dt;
-      if (e.kind === 'fountain') {
-        while (e.t < 0) {
-          e.t += 0.045;
-          particles.push({ x: e.x + (Math.random() - 0.5) * 0.2, y: e.y - 0.3, vx: (Math.random() - 0.5) * 4.6, vy: -2.6 - Math.random() * 1.6, g: 6.5, life: 1.3, max: 1.3, ch: Math.random() < 0.5 ? '·' : '°', c: Math.random() < 0.3 ? '#ffffff' : '#9fd8ff', floor: e.y + 0.4 + Math.random() * 1.4 });
-        }
-      } else {
-        while (e.t < 0) {
-          e.t += 0.32 + Math.random() * 0.2;
-          particles.push({ x: e.x + Math.random() * 0.4, y: e.y, vx: 0.35 + Math.random() * 0.3, vy: -0.55 - Math.random() * 0.25, life: 3.2, max: 3.2, smoke: true, ch: '.', c: '#9aa0aa' });
+      while (e.t < 0) {
+        if (e.kind === 'fountain') {
+          e.t += 0.02;
+          particles.push({ x: e.x + (Math.random() - 0.5) * 0.5, y: e.y, vx: (Math.random() - 0.5) * 16, vy: -7 - Math.random() * 4, g: 16, life: 1.6, max: 1.6, ch: Math.random() < 0.5 ? '.' : "'", c: [0.6, 0.85, 1], mode: 2, floor: e.y + 4 + Math.random() * 5 });
+        } else if (e.kind === 'spark') {
+          e.t += 0.12 + Math.random() * 0.4;
+          particles.push({ x: e.x + (Math.random() - 0.5) * 2, y: e.y, vx: (Math.random() - 0.3) * 5, vy: -6 - Math.random() * 6, g: 4, life: 1.2, max: 1.2, ch: Math.random() < 0.5 ? '*' : '.', c: [1, 0.6, 0.2], mode: 2, spark: true });
+        } else {
+          e.t += 0.09 + Math.random() * 0.08;
+          particles.push({ x: e.x + (Math.random() - 0.5) * 2, y: e.y, vx: 1.8 + Math.random() * 1.5, vy: -2.4 - Math.random() * 1.2, life: 4, max: 4, smoke: true, ch: '.', c: [0.55, 0.57, 0.62], mode: 1 });
         }
       }
     });
@@ -300,221 +248,195 @@
       if (p.g) p.vy += p.g * dt;
       p.x += p.vx * dt; p.y += p.vy * dt;
       if (p.floor && p.vy > 0 && p.y > p.floor) p.life = 0;
-      if (p.smoke) { const a = 1 - p.life / p.max; p.ch = a < 0.2 ? '.' : a < 0.45 ? '∘' : a < 0.75 ? 'o' : 'O'; }
+      if (p.smoke) { const a = 1 - p.life / p.max; p.ch = a < 0.15 ? '.' : a < 0.35 ? 'o' : a < 0.6 ? 'O' : a < 0.85 ? '(' : '.'; p.vx += dt * 0.4; }
       if (p.life <= 0) particles.splice(i, 1);
     }
-    critters.forEach((c) => c.update(dt));
+    fireflies.forEach((f) => {
+      f.ph += dt;
+      f.x = f.hx + (f.n(f.ph * 0.15, f.hy * 0.1) - 0.5) * 30;
+      f.y = f.hy + (f.n(f.hx * 0.1, f.ph * 0.15) - 0.5) * 14;
+    });
+    // lluvia
+    if (st.rain) {
+      const want = Math.round(((canvas.width / CW) * (canvas.height / CH)) / 55);
+      while (drops.length < want) drops.push(newDrop(true));
+    } else drops.length = 0;
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const d = drops[i];
+      d.y += d.v * dt; d.x -= d.v * 0.35 * dt;
+      if (d.y >= d.ty) {
+        const k = inb(Math.floor(d.x), Math.floor(d.y)) ? idx(Math.floor(d.x), Math.floor(d.y)) : -1;
+        const onWater = k >= 0 && world.T[k] === 2;
+        particles.push({ x: d.x, y: d.y, vx: 0, vy: 0, life: onWater ? 0.4 : 0.15, max: 0.4, ch: onWater ? 'o' : ',', c: [0.6, 0.72, 0.9], mode: 1, ripple: onWater });
+        drops[i] = newDrop(false);
+      }
+    }
+  }
+  function newDrop(anyY) {
+    const x0 = st.cam.x / CW, y0 = st.cam.y / CH, cw = canvas.width / CW, ch = canvas.height / CH;
+    const x = x0 + Math.random() * (cw + 20), ty = y0 + Math.random() * ch;
+    const y = anyY ? y0 + Math.random() * ch - 5 : ty - 8 - Math.random() * 18;
+    return { x, y: Math.min(y, ty - 1), ty, v: 55 + Math.random() * 25 };
   }
 
-  /* ---------------- bichitos ambientales ---------------- */
-  const critters = [];
-  (function spawnCritters() {
-    const rng = E.mulberry32(world.seed + 3);
-    const n = E.makeNoise(world.seed + 11);
-    let tries = 0;
-    while (critters.length < 46 && tries++ < 5000) {
-      const x = Math.floor(rng() * W), y = Math.floor(rng() * H);
-      const t = world.T[idx(x, y)];
-      const fly = critters.length < 30;
-      if (fly ? t !== 0 && t !== 1 : t !== 0) continue;
-      const c = { hx: x + 0.5, hy: y + 0.5, x: x + 0.5, y: y + 0.5, ph: rng() * 100, fly, col: E.pick(rng, ['#ff9ad5', '#9ad5ff', '#ffe27a', '#ffffff']) };
-      c.update = function (dt) {
-        this.ph += dt;
-        const s = this.fly ? 0.25 : 0.6;
-        this.x = this.hx + (n(this.ph * s, this.hy) - 0.5) * (this.fly ? 10 : 14);
-        this.y = this.hy + (n(this.hx, this.ph * s) - 0.5) * (this.fly ? 5 : 6);
-      };
-      critters.push(c);
-    }
-  })();
+  /* ---------------- personaje (5×6 celdas) ---------------- */
+  const PAL = { h: [0.24, 0.15, 0.09], s: [0.93, 0.72, 0.55], e: [0.1, 0.07, 0.07], c: [0.27, 0.55, 0.9], b: [0.45, 0.3, 0.17], p: [0.17, 0.2, 0.33], f: [0.12, 0.11, 0.11], l: [1, 0.82, 0.4] };
+  const F = {
+    down: [[' ,=, ', ' hhh '], [' (") ', ' ses '], ['/[#]\\', 'scccs'], [' [_]¤', ' cbcl']],
+    up: [[' ,=, ', ' hhh '], [' (#) ', ' hhh '], ['/[#]\\', 'scccs'], ['¤[_] ', 'lcbc ']],
+    right: [[' ,=, ', ' hhh '], [' (·>', ' ses'], [' [#\\', ' cccs'], [' [_]¤', ' cbcl']],
+    left: [[' ,=, ', ' hhh '], ['<·) ', 'ses '], ['/#] ', 'sccc '], ['¤[_] ', 'lcbc ']]
+  };
+  const LEGS = {
+    idle: [[' | | ', ' p p '], [' " " ', ' f f ']],
+    a: [[' / | ', ' p p '], ['"  " ', 'f  f ']],
+    b: [[' | \\ ', ' p p '], [' "  "', ' f  f']]
+  };
+  function lanternPos() {
+    const off = st.dir === 'up' || st.dir === 'left' ? -2 : 2;
+    return { x: st.x + off, y: st.y - 2 };
+  }
+  function drawPlayer(put) {
+    const fr = F[st.dir];
+    const walking = st.moving > 0;
+    const legs = walking ? (Math.floor(st.step / 3) % 2 ? LEGS.a : LEGS.b) : LEGS.idle;
+    const rows = fr.concat(legs);
+    const bob = walking && Math.floor(st.step / 3) % 2 ? 0 : 0;
+    const base = st.y + 0.6;
+    rows.forEach(([chars, keys], j) => {
+      for (let i = 0; i < chars.length; i++) {
+        const c = chars[i], key = keys[i];
+        if (c === ' ' || key === ' ' || !key) continue;
+        const col = PAL[key];
+        put(st.x - 2 + i, st.y - 5 + j - bob, c, col[0], col[1], col[2], base, key === 'l' ? 2 : 1);
+      }
+    });
+  }
 
   /* ---------------- render ---------------- */
-  function waterGlyph(x, y, t) {
-    const h = E.hash2(x, y, 3);
-    const v = Math.sin(x * 0.55 + y * 1.1 + t * 1.6) + Math.sin(x * 0.21 - y * 0.7 - t * 1.05) + (h - 0.5) * 0.9;
-    if (E.hash2(x, y, Math.floor(t * 1.5)) > 0.996) return ['✦', '#ffffff'];
-    if (E.shoreDist && E.shoreDist[idx(x, y)] === 0 && Math.sin(t * 1.8 + x * 0.9 + y) > 0.55) return ['°', '#cfe9ff'];
-    if (v > 1.45) return ['≈', '#a8dcff'];
-    if (v > 0.8) return ['~', '#5fa8e0'];
-    if (v < -1.55 && h > 0.6) return ['-', '#2f6aa0'];
-    return null;
-  }
-
+  const lightsFrame = [];
   function render() {
-    const vw = canvas.width, vh = canvas.height, t = st.t;
-    const ox = Math.round(st.cam.x), oy = Math.round(st.cam.y);
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-    // terreno estático
-    const cs = CHUNK * CW, chs = CHUNK * CH;
-    for (let cy = Math.floor(oy / chs); cy <= Math.floor((oy + vh) / chs); cy++)
-      for (let cx = Math.floor(ox / cs); cx <= Math.floor((ox + vw) / cs); cx++)
-        ctx.drawImage(getChunk(cx, cy), cx * cs - ox, cy * chs - oy);
-
-    const x0 = Math.max(0, Math.floor(ox / CW)), x1 = Math.min(W - 1, Math.floor((ox + vw) / CW));
-    const y0 = Math.max(0, Math.floor(oy / CH)), y1 = Math.min(H - 1, Math.floor((oy + vh) / CH));
-    const vis = (x, y, m) => x >= x0 - m && x <= x1 + m && y >= y0 - m && y <= y1 + m;
-
-    // agua animada
-    for (let y = y0; y <= y1; y++)
-      for (let x = x0; x <= x1; x++) {
-        if (!world.water[idx(x, y)]) continue;
-        const g = waterGlyph(x, y, t);
-        if (g) ctx.drawImage(glyphs.get(g[0], g[1]), x * CW - ox, y * CH - oy);
-      }
-
-    // celdas animadas de edificios
-    for (const a of world.anims) {
-      if (!vis(a.x, a.y, 1)) continue;
-      let ch = null, col = null;
-      if (a.type === 'led') {
-        const r = E.hash2(a.x, a.y, Math.floor(t * (1.5 + (a.seed % 4)) + a.seed));
-        ch = '▪'; col = r < 0.55 ? '#3dff7a' : r < 0.7 ? '#ffb340' : r < 0.75 ? '#ff4a4a' : '#173a24';
-      } else if (a.type === 'blink') { ch = '•'; col = (t + a.seed) % 1.4 < 0.7 ? '#ff4a4a' : '#5a1a1a'; }
-      else if (a.type === 'lamp') { ch = '•'; col = Math.sin(t * 9 + a.seed) > -0.85 ? '#ffd27a' : '#c09040'; }
-      else if (a.type === 'beep') { ch = '·'; col = (t * 2 + a.seed) % 1 < 0.5 ? '#8fe3ff' : '#2a4a5a'; }
-      else if (a.type === 'star') { ch = '·'; col = Math.sin(t * 3 + a.seed) > 0 ? '#ffffff' : '#7a8aa0'; }
-      if (ch) ctx.drawImage(glyphs.get(ch, col), a.x * CW - ox, a.y * CH - oy);
-    }
-
-    // pesca: corcho flotando
-    if (world.pier) {
-      const b = world.pier.bob;
-      if (vis(b.x, b.y, 1)) {
-        const bob = Math.sin(t * 2.2) * CH * 0.1;
-        ctx.drawImage(glyphsB.get('o', '#ff6a5a'), b.x * CW - ox, b.y * CH - oy + bob);
-      }
-    }
-
-    // bytes coleccionables
-    for (const b of world.bytes) {
-      if (st.bytes.indexOf(b.id) >= 0 || !vis(b.x, b.y, 1)) continue;
-      const bob = Math.sin(t * 3 + b.id) * CH * 0.12;
-      ctx.drawImage(glyphsB.get('◆', '#5cf2ff'), b.x * CW - ox, b.y * CH - oy + bob);
-    }
-
-    // bichitos
-    for (const c of critters) {
-      const cx = Math.floor(c.x), cy = Math.floor(c.y);
-      if (!vis(cx, cy, 2)) continue;
-      if (c.fly) {
-        if (Math.sin(t * 2 + c.ph * 3) < -0.2) continue;
-        ctx.drawImage(glyphs.get('·', '#e8ff8a'), c.x * CW - ox - CW / 2, c.y * CH - oy - CH / 2);
-      } else {
-        const fr = Math.sin(t * 14 + c.ph) > 0 ? 'ж' : 'x';
-        ctx.drawImage(glyphs.get(fr, c.col), c.x * CW - ox - CW / 2, c.y * CH - oy - CH / 2);
-      }
-    }
-
-    // jugador
-    if (st.mode !== 'intro') {
-      const e = ease(st.mt);
-      const fx = st.px + (st.x - st.px) * e, fy = st.py + (st.y - st.py) * e;
-      const hop = st.mt < 1 ? Math.sin(Math.PI * st.mt) * CH * 0.1 : Math.sin(t * 2.5) * CH * 0.02;
-      const sx = fx * CW - ox, sy = fy * CH - oy;
-      ctx.fillStyle = 'rgba(0,0,0,0.4)';
-      ctx.beginPath(); ctx.ellipse(sx + CW / 2, sy + CH * 0.86, CW * 0.45, CH * 0.1, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.drawImage(glyphsB.get('@', '#ffe08a'), sx, sy - hop);
-      // destino del camino
-      if (st.path.length) {
-        const [tx, ty] = st.path[st.path.length - 1];
-        if ((t * 3) % 1 < 0.65) ctx.drawImage(glyphsB.get('◇', '#ffb454'), tx * CW - ox, ty * CH - oy);
-      }
-    }
-
-    // partículas
-    for (const p of particles) {
-      ctx.globalAlpha = clamp(p.life / p.max, 0, 1) * (p.smoke ? 0.7 : 1);
-      ctx.drawImage(glyphs.get(p.ch, p.c), p.x * CW - ox - CW / 2, p.y * CH - oy - CH / 2);
-    }
-    ctx.globalAlpha = 1;
-
-    // luces
-    ctx.globalCompositeOperation = 'lighter';
-    for (const g of world.glows) {
-      if (!vis(Math.floor(g.x), Math.floor(g.y), 6)) continue;
-      const fl = g.lamp ? 0.85 + Math.sin(t * 7 + g.x) * 0.06 + (Math.random() < 0.02 ? -0.3 : 0) : 0.75;
-      ctx.globalAlpha = fl;
-      const r = g.r * CW;
-      ctx.drawImage(glowSprite(g.c), g.x * CW - ox - r, g.y * CH - oy - r, r * 2, r * 2);
-    }
-    for (const b of world.bytes) {
-      if (st.bytes.indexOf(b.id) >= 0 || !vis(b.x, b.y, 3)) continue;
-      const r = CW * (2.2 + Math.sin(t * 3 + b.id) * 0.4);
-      ctx.globalAlpha = 0.9;
-      ctx.drawImage(glowSprite('#5cf2ff'), (b.x + 0.5) * CW - ox - r, (b.y + 0.5) * CH - oy - r, r * 2, r * 2);
-    }
-    for (const c of critters) {
-      if (!c.fly || !vis(Math.floor(c.x), Math.floor(c.y), 2) || Math.sin(t * 2 + c.ph * 3) < -0.2) continue;
-      const r = CW * 1.3;
-      ctx.globalAlpha = 0.6;
-      ctx.drawImage(glowSprite('#d8ff6a'), c.x * CW - ox - r, c.y * CH - oy - r, r * 2, r * 2);
+    const t = st.t, vw = canvas.width, vh = canvas.height;
+    const vx0 = st.cam.x / CW - 30, vx1 = (st.cam.x + vw) / CW + 30, vy0 = st.cam.y / CH - 16, vy1 = (st.cam.y + vh) / CH + 16;
+    lightsFrame.length = 0;
+    for (const L of world.lights) {
+      if (L.x < vx0 || L.x > vx1 || L.y < vy0 || L.y > vy1) continue;
+      let i = L.i;
+      if (L.kind === 1) i *= 0.9 + Math.sin(t * 8 + L.ph) * 0.06 + Math.sin(t * 13.7 + L.ph * 2) * 0.04;
+      else if (L.kind === 2) i *= (t % 1.4) < 0.7 ? 1 : 0.1;
+      lightsFrame.push({ x: L.x, y: L.y, r: L.r, c: L.c, i });
     }
     if (st.mode !== 'intro') {
-      const e = ease(st.mt);
-      const fx = st.px + (st.x - st.px) * e, fy = st.py + (st.y - st.py) * e;
-      const r = CW * 3.2;
-      ctx.globalAlpha = 0.55;
-      ctx.drawImage(glowSprite('#ffd27a'), (fx + 0.5) * CW - ox - r, (fy + 0.5) * CH - oy - r, r * 2, r * 2);
+      const lp = lanternPos();
+      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 30, c: [1, 0.72, 0.38], i: 1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03 });
     }
-    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    for (const f of fireflies) {
+      if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
+      const pulse = Math.max(0, Math.sin(t * 1.7 + f.ph * 3));
+      if (pulse > 0.05) lightsFrame.push({ x: f.x, y: f.y, r: 7, c: [0.75, 1, 0.35], i: pulse * 0.7 });
+    }
+    for (const b of world.bytes) {
+      if (st.bytes.indexOf(b.id) >= 0 || b.x < vx0 || b.x > vx1 || b.y < vy0 || b.y > vy1) continue;
+      lightsFrame.push({ x: b.x + 0.5, y: b.y + 0.5, r: 12, c: [0.3, 0.95, 1], i: 0.8 + Math.sin(t * 3 + b.id) * 0.3 });
+    }
+    for (const p of particles) if (p.spark && p.life > 0.3) lightsFrame.push({ x: p.x, y: p.y, r: 4, c: [1, 0.55, 0.2], i: p.life / p.max });
 
-    // indicadores
-    if (st.mode === 'play') {
-      const bounce = Math.abs(Math.sin(t * 4)) * CH * 0.25;
-      if (st.nearB) {
-        const d = st.nearB.door;
-        ctx.drawImage(glyphsB.get('▼', '#ffb454'), d.x * CW - ox, (d.y - 2) * CH - oy - bounce);
+    const view = R.frame(ctx, st.cam.x, st.cam.y, vw, vh, t, lightsFrame, (put) => {
+      // agua: reflejos de la lluvia, corcho de pesca
+      if (world.pier) {
+        const b = world.pier.bob;
+        put(b.x, b.y + (Math.sin(t * 2.2) > 0.6 ? 1 : 0), 'o', 1, 0.35, 0.3, undefined, 2);
       }
-      if (st.near) {
-        const [cx, cy] = st.near.cells[0];
-        ctx.drawImage(glyphsB.get('!', '#ffb454'), cx * CW - ox, (cy - 1) * CH - oy - bounce);
+      for (const b of world.bytes) {
+        if (st.bytes.indexOf(b.id) >= 0) continue;
+        put(b.x, b.y, '◆', 0.4, 1, 1, undefined, 2);
+        if (Math.sin(t * 4 + b.id) > 0.85) put(b.x + 1, b.y - 1, '+', 0.6, 1, 1, undefined, 2);
       }
-    }
-    drawLabels(ox, oy, vis);
+      for (const f of fireflies) {
+        const pulse = Math.sin(t * 1.7 + f.ph * 3);
+        if (pulse > 0.05) put(Math.floor(f.x), Math.floor(f.y), pulse > 0.6 ? '*' : '.', 0.8 * pulse + 0.2, 1 * pulse, 0.3 * pulse, undefined, 2);
+      }
+      // polillas alrededor de las farolas
+      for (const l of world.lamps) {
+        if (l.x < vx0 || l.x > vx1 || l.y < vy0 || l.y > vy1) continue;
+        for (let m = 0; m < 2; m++) {
+          const a = t * (3 + m) + l.x * 0.3 + m * 2;
+          put(Math.round(l.x + Math.cos(a) * 3), Math.round(l.y + Math.sin(a * 1.3) * 1.5), '.', 1, 0.95, 0.8, undefined, 2);
+        }
+      }
+      if (st.mode !== 'intro') {
+        drawPlayer(put);
+        if (st.path.length) {
+          const [tx, ty] = st.path[st.path.length - 1];
+          if ((t * 3) % 1 < 0.65) put(tx, ty, 'x', 1, 0.7, 0.3, undefined, 2);
+        }
+      }
+      for (const p of particles) {
+        const a = clamp(p.life / p.max, 0, 1);
+        const ch = p.ripple ? (a > 0.5 ? 'o' : 'O') : p.ch;
+        put(Math.floor(p.x), Math.floor(p.y), ch, p.c[0] * (p.mode === 2 ? a : 1), p.c[1] * (p.mode === 2 ? a : 1), p.c[2] * (p.mode === 2 ? a : 1), p.smoke ? undefined : 1e9, p.mode);
+      }
+      for (const d of drops) {
+        put(Math.floor(d.x), Math.floor(d.y), '/', 0.5, 0.6, 0.8, undefined, 1);
+        put(Math.floor(d.x) + 1, Math.floor(d.y) - 1, '/', 0.35, 0.42, 0.6, undefined, 1);
+      }
+    });
+    drawOverlay(view);
   }
 
-  function roundRect(g, x, y, w, h) { g.beginPath(); g.rect(x, y, w, h); }
-  function drawLabels(ox, oy, vis) {
+  function drawOverlay() {
+    const ox = st.cam.x, oy = st.cam.y, t = st.t;
     st.labels.length = 0;
-    const fs = Math.round(Math.max(11 * dpr, Math.min(15 * dpr, CH * 0.42)));
+    const fs = Math.round(clamp(CH * 0.55, 11 * dpr, 14 * dpr));
     ctx.font = `700 ${fs}px ${E.FONT}`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const vis = (x, y) => x * CW - ox > -300 * dpr && x * CW - ox < canvas.width + 300 * dpr && y * CH - oy > -100 && y * CH - oy < canvas.height + 200;
     world.buildings.forEach((b) => {
-      if (!vis(b.x, b.y, b.w + 4)) return;
+      if (!vis(b.x + b.w / 2, b.y)) return;
       const near = st.nearB === b;
       const visited = b.type === 'project' && st.visited.indexOf(b.pi) >= 0;
       const text = (b.type === 'about' ? '⌂ ' : visited ? '✓ ' : '◆ ') + (b.type === 'about' ? 'SOBRE MÍ' : b.title.toUpperCase());
-      const tw = ctx.measureText(text).width;
-      const pw = fs * 0.7, ph = fs * 0.45;
-      const cx = (b.x + b.w / 2) * CW - ox, cy = b.y * CH - oy - fs * 1.1;
+      const tw = ctx.measureText(text).width, pw = fs * 0.7, ph = fs * 0.45;
+      const x = (b.x + b.w / 2) * CW - ox, y = b.y * CH - oy - fs * 1.3;
       const bw = tw + pw * 2, bh = fs + ph * 2;
-      ctx.fillStyle = near ? 'rgba(20,16,8,0.92)' : 'rgba(6,9,12,0.82)';
-      roundRect(ctx, cx - bw / 2, cy - bh / 2, bw, bh); ctx.fill();
+      ctx.fillStyle = near ? 'rgba(24,16,6,0.9)' : 'rgba(4,7,10,0.78)';
+      ctx.fillRect(x - bw / 2, y - bh / 2, bw, bh);
       ctx.lineWidth = Math.max(1, dpr);
       ctx.strokeStyle = near ? '#ffb454' : b.color;
-      ctx.stroke();
+      ctx.strokeRect(x - bw / 2, y - bh / 2, bw, bh);
       ctx.fillStyle = near ? '#ffe08a' : b.color;
-      ctx.fillText(text, cx, cy + fs * 0.05);
-      // pequeño "pie" del cartel
-      ctx.fillRect(cx - dpr, cy + bh / 2, 2 * dpr, fs * 0.35);
-      st.labels.push({ b, x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh });
+      ctx.fillText(text, x, y + fs * 0.05);
+      st.labels.push({ b, x: x - bw / 2, y: y - bh / 2, w: bw, h: bh });
+      if (near && st.mode === 'play') {
+        const d = b.door, bounce = Math.abs(Math.sin(t * 4)) * CH * 0.6;
+        ctx.fillStyle = '#ffb454';
+        ctx.fillText('▼', (d.x + 0.5) * CW - ox, (d.y - 9) * CH - oy - bounce);
+      }
     });
-    if (st.mode === 'play' && st.near) {
-      const [cx, cy] = st.near.cells[0];
-      const text = st.near.title.toUpperCase();
-      const tw = ctx.measureText(text).width;
-      const x = (cx + 0.5) * CW - ox, y = (cy - 1.6) * CH - oy;
-      ctx.fillStyle = 'rgba(20,16,8,0.92)';
-      roundRect(ctx, x - tw / 2 - fs * 0.6, y - fs * 0.9, tw + fs * 1.2, fs * 1.8); ctx.fill();
-      ctx.strokeStyle = '#ffb454'; ctx.stroke();
-      ctx.fillStyle = '#ffe08a'; ctx.fillText(text, x, y);
+    if (st.mode === 'play') {
+      // nombre sobre el personaje
+      const nm = (P.name || '').split(' ')[0];
+      ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
+      ctx.fillStyle = 'rgba(255,240,200,0.85)';
+      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 6.6) * CH - oy);
+      if (st.near) {
+        const [cx, cy] = st.near.cells[0];
+        const text = st.near.title.toUpperCase();
+        ctx.font = `700 ${fs}px ${E.FONT}`;
+        const tw = ctx.measureText(text).width;
+        const x = (cx + 0.5) * CW - ox, y = (cy - 8) * CH - oy;
+        ctx.fillStyle = 'rgba(24,16,6,0.9)';
+        ctx.fillRect(x - tw / 2 - fs * 0.6, y - fs * 0.9, tw + fs * 1.2, fs * 1.8);
+        ctx.strokeStyle = '#ffb454'; ctx.strokeRect(x - tw / 2 - fs * 0.6, y - fs * 0.9, tw + fs * 1.2, fs * 1.8);
+        ctx.fillStyle = '#ffe08a'; ctx.fillText(text, x, y);
+      }
     }
   }
 
   /* ---------------- minimapa ---------------- */
   const mini = $('#minimap');
   const miniBase = document.createElement('canvas');
-  (function buildMini() {
+  (function () {
     miniBase.width = W; miniBase.height = H;
     const g = miniBase.getContext('2d'), img = g.createImageData(W, H);
     for (let k = 0; k < W * H; k++) {
@@ -523,30 +445,27 @@
     }
     g.putImageData(img, 0, 0);
   })();
-  let miniScale = 1;
   function sizeMini() {
-    const maxW = isMobile ? Math.min(window.innerWidth - 40, 300) : 200;
-    miniScale = maxW / W;
-    mini.width = Math.round(W * 2); mini.height = Math.round(H * 2 * 1.85 / 1.85);
-    mini.style.width = Math.round(W * miniScale) + 'px';
-    mini.style.height = Math.round(H * miniScale * 1.85) + 'px';
-    mini.width = W; mini.height = Math.round(H * 1.85);
+    const maxW = isMobile ? Math.min(window.innerWidth - 40, 300) : 210;
+    const sc = maxW / W;
+    mini.width = W; mini.height = Math.round(H * ASPECT);
+    mini.style.width = Math.round(W * sc) + 'px';
+    mini.style.height = Math.round(H * sc * ASPECT) + 'px';
   }
   function drawMini() {
     const g = mini.getContext('2d');
     g.imageSmoothingEnabled = false;
-    g.drawImage(miniBase, 0, 0, W, H * 1.85);
-    // vista actual
-    g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 1;
-    g.strokeRect(st.cam.x / CW + 0.5, (st.cam.y / CH) * 1.85 + 0.5, canvas.width / CW, (canvas.height / CH) * 1.85);
-    world.bytes.forEach((b) => { if (st.bytes.indexOf(b.id) >= 0) { g.fillStyle = '#5cf2ff'; g.fillRect(b.x - 1, b.y * 1.85 - 1, 2, 2); } });
-    if ((st.t * 2) % 1 < 0.7) { g.fillStyle = '#ffe08a'; g.fillRect(st.x - 1.5, st.y * 1.85 - 1.5, 4, 4); }
+    g.drawImage(miniBase, 0, 0, W, H * ASPECT);
+    g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 1.5;
+    g.strokeRect(st.cam.x / CW, (st.cam.y / CH) * ASPECT, canvas.width / CW, (canvas.height / CH) * ASPECT);
+    world.bytes.forEach((b) => { if (st.bytes.indexOf(b.id) >= 0) { g.fillStyle = '#5cf2ff'; g.fillRect(b.x - 2, b.y * ASPECT - 2, 4, 4); } });
+    if ((st.t * 2) % 1 < 0.7) { g.fillStyle = '#ffe08a'; g.fillRect(st.x - 3, st.y * ASPECT - 3, 7, 7); }
   }
   mini.addEventListener('click', (e) => {
     const r = mini.getBoundingClientRect();
     const x = Math.floor(((e.clientX - r.left) / r.width) * W), y = Math.floor(((e.clientY - r.top) / r.height) * H);
-    const b = world.occ[idx(x, y)] >= 0 ? world.buildings[world.occ[idx(x, y)]] : null;
-    if (b) goToBuilding(b); else goToCell(x, y);
+    const o = inb(x, y) ? world.occ[idx(x, y)] : -1;
+    if (o >= 0) goToBuilding(world.buildings[o]); else goToCell(x, y);
     if (isMobile) $('#mapbox').classList.add('hidden');
   });
 
@@ -561,15 +480,13 @@
       return;
     }
     if (st.mode === 'quick') { if (k === 'q' || k === 'Q') closeQuick(); return; }
-    if (DIRS[k]) {
-      e.preventDefault();
-      const kk = k.length === 1 ? k.toLowerCase() : k;
-      if (st.keys.indexOf(kk) < 0) st.keys.push(kk);
-    }
+    const kk = k.length === 1 ? k.toLowerCase() : k;
+    if (DIRS[kk]) { e.preventDefault(); if (st.keys.indexOf(kk) < 0) st.keys.push(kk); }
     if (k === 'Shift') st.run = true;
-    if (k === 'e' || k === 'E' || k === 'Enter' || k === ' ') { e.preventDefault(); interact(); }
-    if (k === 'q' || k === 'Q') openQuick();
-    if (k === 'm' || k === 'M') $('#mapbox').classList.toggle('hidden');
+    if (kk === 'e' || k === 'Enter' || k === ' ') { e.preventDefault(); interact(); }
+    if (kk === 'q') openQuick();
+    if (kk === 'm') $('#mapbox').classList.toggle('hidden');
+    if (kk === 'r') toggleRain();
     if (k === '+' || k === '=') setZoom(zoom * 1.15);
     if (k === '-' || k === '_') setZoom(zoom / 1.15);
   });
@@ -581,28 +498,32 @@
   window.addEventListener('blur', () => { st.keys = []; st.run = false; });
 
   let down = null;
-  canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
   canvas.addEventListener('pointerup', (e) => {
     if (!down) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
     down = null;
-    if (moved > 14) return;
-    if (st.mode === 'intro') return;
-    if (st.mode !== 'play') return;
+    if (moved > 14 || st.mode !== 'play') return;
     const px = e.clientX * dpr, py = e.clientY * dpr;
     for (const l of st.labels) if (px >= l.x && px <= l.x + l.w && py >= l.y && py <= l.y + l.h) return goToBuilding(l.b);
     const x = Math.floor((px + st.cam.x) / CW), y = Math.floor((py + st.cam.y) / CH);
     if (!inb(x, y)) return;
     const o = world.occ[idx(x, y)];
     if (o >= 0) return goToBuilding(world.buildings[o]);
-    for (const ob of world.objects) if (ob.cells.some(([cx, cy]) => Math.abs(cx - x) <= (ob.onTile ? 1 : 0) && Math.abs(cy - y) <= (ob.onTile ? 1 : 0))) return goToObject(ob);
+    for (const ob of world.objects) if (ob.cells.some(([cx, cy]) => Math.abs(cx - x) <= 6 && cy - y >= -1 && cy - y <= 7)) return goToObject(ob);
     goToCell(x, y);
   });
   canvas.addEventListener('wheel', (e) => { if (isMobile) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); }, { passive: false });
-  function setZoom(z) { zoom = clamp(z, 0.6, 2.2); resize(); }
+  function setZoom(z) { zoom = clamp(z, 0.7, 2); resize(); }
   $('#zin').onclick = () => setZoom(zoom * 1.15);
   $('#zout').onclick = () => setZoom(zoom / 1.15);
   $('#btn-map').onclick = () => $('#mapbox').classList.toggle('hidden');
+  function toggleRain() {
+    st.rain = !st.rain; store.set('pf_rain', st.rain);
+    $('#btn-rain').classList.toggle('off', !st.rain);
+    toast(st.rain ? '☂ Lluvia activada' : '☀ Lluvia desactivada', 1400);
+  }
+  $('#btn-rain').onclick = toggleRain;
 
   /* ---------------- toasts ---------------- */
   let toastT = 0;
@@ -616,9 +537,9 @@
   /* ---------------- coleccionables ---------------- */
   function collectByte(b) {
     st.bytes.push(b.id); store.set('pf_bytes', st.bytes);
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2;
-      particles.push({ x: b.x + 0.5, y: b.y + 0.5, vx: Math.cos(a) * 3, vy: Math.sin(a) * 1.6, life: 0.8, max: 0.8, ch: i % 2 ? '*' : '·', c: '#5cf2ff' });
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * Math.PI * 2;
+      particles.push({ x: b.x + 0.5, y: b.y + 0.5, vx: Math.cos(a) * 14, vy: Math.sin(a) * 6, life: 0.9, max: 0.9, ch: i % 2 ? '*' : '+', c: [0.4, 1, 1], mode: 2, spark: true });
     }
     const n = st.bytes.length;
     const bits = world.bytes.map((x) => (st.bytes.indexOf(x.id) >= 0 ? '1' : '0')).join('');
@@ -629,7 +550,7 @@
   function updateStats() {
     $('#stat-bytes').textContent = `◆ ${st.bytes.length}/${world.bytes.length}`;
     $('#stat-fish').textContent = `><> ${st.fish.length}/${FISH.length}`;
-    $('#stat-proj').textContent = `⌂ ${st.visited.filter((v) => v >= 0).length}/${PROJ.length}`;
+    $('#stat-proj').textContent = `⌂ ${st.visited.length}/${PROJ.length}`;
   }
 
   /* ---------------- paneles ---------------- */
@@ -640,7 +561,6 @@
     $('#panel').classList.remove('hidden');
     if (kind !== 'fish') $('#toast').classList.remove('show');
     st.mode = 'panel'; st.panel = kind || 'generic'; st.keys = []; st.path.length = 0;
-    setHint('');
   }
   function closePanel() {
     $('#panel').classList.add('hidden');
@@ -648,67 +568,57 @@
     if (fishing.raf) { cancelAnimationFrame(fishing.raf); fishing.raf = 0; }
     if (location.hash.startsWith('#p/')) history.replaceState(null, '', location.pathname + location.search);
     st.mode = 'play';
-    // retrocede un paso para salir de la puerta
-    if (world.doorMap.get(idx(st.x, st.y)) && walkable(st.x, st.y + 1)) { st.md = 0.12; tryMove(st.x, st.y + 1); }
+    if (world.doorMap.get(idx(st.x, st.y))) { for (let i = 0; i < 3; i++) if (canWalk(st.x, st.y + 1)) st.y++; st.dir = 'down'; }
     st.hint = ''; updateNear();
   }
   $('#panel-close').onclick = closePanel;
   $('#panel').addEventListener('click', (e) => { if (e.target.id === 'panel') closePanel(); });
 
-  function openBuilding(b) {
-    if (b.type === 'about') openAbout();
-    else openProject(b.pi);
-  }
+  function openBuilding(b) { if (b.type === 'about') openAbout(); else openProject(b.pi); }
 
-  function spriteCanvas(spr, cell, anims) {
-    const cw = Math.round(cell * dpr), ch = Math.round(cell * 1.85 * dpr);
+  // Renderiza el edificio con el mismo motor de luz, para la ficha del proyecto
+  function buildingPreview(b, cell) {
+    const pr = new E.Renderer(world);
+    const cw = Math.round(cell * dpr), ch = Math.round(cell * ASPECT * dpr);
+    pr.setCell(cw, ch);
+    const mx = 8, my = 5;
     const c = document.createElement('canvas');
-    c.width = spr.w * cw; c.height = spr.h * ch;
-    c.style.width = spr.w * cell + 'px';
-    const g = c.getContext('2d'), gc = new E.GlyphCache(cw, ch, false);
-    for (let y = 0; y < spr.h; y++)
-      for (let x = 0; x < spr.w; x++) {
-        const i = y * spr.w + x, t = spr.t[i], b = spr.b[i], hh = ch >> 1;
-        if (t && t !== 'S') { g.fillStyle = t; g.fillRect(x * cw, y * ch, cw, hh); }
-        if (b && b !== 'S') { g.fillStyle = b; g.fillRect(x * cw, y * ch + hh, cw, ch - hh); }
-        if (spr.c[i] && spr.c[i] !== ' ') g.drawImage(gc.get(spr.c[i], spr.f[i]), x * cw, y * ch);
-      }
-    (anims || []).forEach((a) => {
-      const col = a.type === 'led' ? ['#3dff7a', '#3dff7a', '#ffb340', '#173a24'][(a.x * 7 + a.y * 3) % 4] : a.type === 'blink' ? '#ff4a4a' : '#ffd27a';
-      g.drawImage(gc.get(a.type === 'led' ? '▪' : '•', col), a.x * cw, a.y * ch);
-    });
+    c.width = (b.w + mx * 2) * cw; c.height = (b.h + my * 2) * ch;
+    c.style.width = (b.w + mx * 2) * cell + 'px';
+    const g = c.getContext('2d');
+    const lights = world.lights.filter((L) => L.x > b.x - 30 && L.x < b.x + b.w + 30 && L.y > b.y - 20 && L.y < b.y + b.h + 20);
+    pr.frame(g, (b.x - mx) * cw, (b.y - my) * ch, c.width, c.height, 2.3, lights, null, { ambient: [0.45, 0.52, 0.72] });
     return c;
   }
 
-  // Convierte una imagen en arte ASCII a color
   function asciify(img, cols) {
     const ramp = ' .:-=+*#%@';
-    const rows = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * cols / 1.85));
+    const rows = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * cols / ASPECT));
     const tmp = document.createElement('canvas'); tmp.width = cols; tmp.height = rows;
     const tg = tmp.getContext('2d'); tg.drawImage(img, 0, 0, cols, rows);
-    const data = tg.getImageData(0, 0, cols, rows).data; // puede lanzar si la imagen es de otro origen
+    const data = tg.getImageData(0, 0, cols, rows).data;
     const cw = Math.round(7 * dpr), ch = Math.round(13 * dpr);
     const c = document.createElement('canvas'); c.width = cols * cw; c.height = rows * ch;
     c.style.width = cols * 7 + 'px';
     const g = c.getContext('2d'); g.fillStyle = '#05080a'; g.fillRect(0, 0, c.width, c.height);
-    const gc = new E.GlyphCache(cw, ch, true);
+    g.font = `700 ${Math.round(ch * 0.85)}px ${E.FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
     for (let y = 0; y < rows; y++)
       for (let x = 0; x < cols; x++) {
         const i = (y * cols + x) * 4, r = data[i], gg = data[i + 1], b = data[i + 2];
         const l = (0.299 * r + 0.587 * gg + 0.114 * b) / 255;
         const chr = ramp[Math.min(ramp.length - 1, Math.floor(l * ramp.length))];
-        if (chr !== ' ') g.drawImage(gc.get(chr, E.hex(r * 1.1 + 20, gg * 1.1 + 20, b * 1.1 + 20)), x * cw, y * ch);
+        if (chr === ' ') continue;
+        g.fillStyle = `rgb(${r},${gg},${b})`;
+        g.fillText(chr, x * cw + cw / 2, y * ch + ch / 2);
       }
     return c;
   }
-
   function linkBtns(links) {
     let h = '';
     if (links && links.code) h += `<a class="btn" href="${esc(links.code)}" target="_blank" rel="noopener">⌥ Ver código</a>`;
     if (links && links.demo) h += `<a class="btn btn-primary" href="${esc(links.demo)}" target="_blank" rel="noopener">▶ Ver demo</a>`;
     return h;
   }
-
   function openProject(i) {
     const p = PROJ[i];
     if (!p) return;
@@ -732,7 +642,7 @@
     st.panelProject = i;
     history.replaceState(null, '', '#p/' + encodeURIComponent(p.id || i));
     const art = $('#p-art');
-    if (b) art.appendChild(spriteCanvas(b.gen.spr, isMobile ? 11 : 14, b.gen.anims));
+    if (b) art.appendChild(buildingPreview(b, isMobile ? 4.5 : 7));
     if (p.image) {
       const img = new Image();
       img.onload = () => {
@@ -744,8 +654,8 @@
           const tg = document.createElement('button');
           tg.className = 'btn toggle'; tg.textContent = 'ver imagen';
           let ascii = true;
-          tg.onclick = () => { ascii = !ascii; art.replaceChild(ascii ? node : img, ascii ? img : node); tg.textContent = ascii ? 'ver imagen' : 'ver ASCII'; };
           img.style.maxWidth = '100%';
+          tg.onclick = () => { ascii = !ascii; art.replaceChild(ascii ? node : img, ascii ? img : node); tg.textContent = ascii ? 'ver imagen' : 'ver ASCII'; };
           art.appendChild(tg);
         }
       };
@@ -753,9 +663,8 @@
     }
     $('#p-prev').onclick = () => openProject((i + PROJ.length - 1) % PROJ.length);
     $('#p-next').onclick = () => openProject((i + 1) % PROJ.length);
-    $('#p-go').onclick = () => { closePanel(); if (b) teleport(b.door.x, b.door.y + 1); };
+    $('#p-go').onclick = () => { closePanel(); if (b) teleport(b.door.x, b.door.y + 6); };
   }
-
   function contactHtml() {
     const L = P.links || {};
     return `
@@ -786,6 +695,7 @@
       <div class="metarow"><span>${P.available ? '<b style="color:#3dff7a">● Disponible para trabajar</b>' : ''}</span>${P.location ? `<span>📍 <b>${esc(P.location)}</b></span>` : ''}</div>
       <h2>${esc(P.name)}</h2>
       <p class="tagline">${esc(P.role)}${P.tagline ? ' · ' + esc(P.tagline) : ''}</p>
+      <div class="art" id="a-art"></div>
       <p>${esc(P.about)}</p>
       <h3>TECNOLOGÍAS</h3>
       <div class="chips">${(P.skills || []).map((s) => `<span class="chip">${esc(s)}</span>`).join('')}</div>
@@ -793,6 +703,8 @@
       <h3>CONTACTO</h3>
       ${contactHtml()}`;
     showPanel('Sobre mí', html, 'about');
+    const hb = world.buildings.find((b) => b.type === 'about');
+    if (hb) $('#a-art').appendChild(buildingPreview(hb, isMobile ? 4.5 : 7));
     bindCopy();
   }
   function openContact() {
@@ -805,27 +717,26 @@
       <p>Este pueblo está hecho solo de caracteres. <b style="color:#ffb454">Cada edificio es uno de mis proyectos</b>: entra para ver qué hice, con qué tecnologías y enlaces al código.</p>
       <h3>CONTROLES</h3>
       <ul class="hl">
-        <li>Ordenador: flechas o WASD para moverte, <b>Shift</b> para correr, <b>E</b> para interactuar, clic para ir a un sitio.</li>
+        <li>Ordenador: flechas o WASD (también en diagonal), <b>Shift</b> para correr, <b>E</b> para interactuar, clic para ir a un sitio, rueda para hacer zoom.</li>
         <li>Móvil: toca cualquier punto del mapa o un edificio y el personaje irá solo.</li>
         <li><b>Q</b> o el botón ⚡ abre la vista rápida con todo en una página.</li>
-        <li><b>M</b> muestra el minimapa (toca en él para viajar).</li>
+        <li><b>M</b> muestra el minimapa · <b>R</b> activa o quita la lluvia.</li>
       </ul>
       <h3>SECRETOS</h3>
-      <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> escondidos por el mapa y un muelle donde se pica bastante. Sin prisa 🙂</p>`, 'sign');
+      <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> brillando por el mapa y un muelle donde se pica bastante. Sin prisa 🙂</p>`, 'sign');
   }
-
   function interactObject(o) {
     if (o.type === 'sign') openWelcome();
     else if (o.type === 'mail') openContact();
     else if (o.type === 'board') openAbout();
     else if (o.type === 'fish') openFishing();
   }
-
   function teleport(x, y) {
-    if (!walkable(x, y)) return;
-    for (let i = 0; i < 14; i++) particles.push({ x: st.x + 0.5, y: st.y + 0.5, vx: (Math.random() - 0.5) * 5, vy: (Math.random() - 0.5) * 3, life: 0.6, max: 0.6, ch: '░', c: '#ffe08a' });
-    st.x = st.px = x; st.y = st.py = y; st.mt = 1; st.path.length = 0;
-    for (let i = 0; i < 14; i++) particles.push({ x: x + 0.5, y: y + 0.5, vx: (Math.random() - 0.5) * 5, vy: (Math.random() - 0.5) * 3, life: 0.7, max: 0.7, ch: '*', c: '#ffe08a' });
+    for (let k = 0; k < 8 && !canWalk(x, y); k++) y++;
+    if (!canWalk(x, y)) return;
+    for (let i = 0; i < 24; i++) particles.push({ x: st.x + 0.5, y: st.y - 2, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 8, life: 0.6, max: 0.6, ch: '*', c: [1, 0.85, 0.5], mode: 2 });
+    st.x = x; st.y = y; st.path.length = 0; st.dir = 'down';
+    for (let i = 0; i < 24; i++) particles.push({ x: x + 0.5, y: y - 2, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 8, life: 0.8, max: 0.8, ch: '+', c: [1, 0.85, 0.5], mode: 2 });
     st.lastDoor = -1; updateNear();
   }
 
@@ -867,9 +778,7 @@
         if (isNew) { st.fish.push(f.n); store.set('pf_fish', st.fish); updateStats(); }
         $('#fish-res').innerHTML = `<div style="color:#a6e22e">¡Has pescado: <b>${esc(f.n)}</b>!${isNew ? ' <span style="color:#ffb454">NUEVO</span>' : ''}</div><pre>${esc(f.art)}</pre><div style="color:#7f948a">${esc(f.d)}</div>`;
         const col = $('#fish-col'); if (col) col.children[FISH.indexOf(f)].outerHTML = `<span class="chip">${esc(f.n)}</span>`;
-      } else {
-        $('#fish-res').innerHTML = '<div style="color:#f2648f">Se ha escapado… ¡prueba otra vez!</div>';
-      }
+      } else $('#fish-res').innerHTML = '<div style="color:#f2648f">Se ha escapado… ¡prueba otra vez!</div>';
       $('#fish-act').innerHTML = '🎣 Lanzar otra vez <span class="lbl">[E]</span>';
     }
   }
@@ -886,7 +795,6 @@
     const cast = fishing.state === 'wait' || fishing.state === 'bite';
     const bite = fishing.state === 'bite';
     const wv = (o) => { let s = ''; for (let i = 0; i < 34; i++) { const v = Math.sin(i * 0.7 + now * 2 + o) + Math.sin(i * 0.31 - now * 1.3); s += v > 1.1 ? '≈' : v > 0.2 ? '~' : ' '; } return s; };
-    const bobY = bite ? (Math.sin(now * 20) > 0 ? 3 : 4) : 3;
     const lines = [
       '                 ' + (bite ? '!' : ' ') + '   ',
       '   o                ',
@@ -897,7 +805,7 @@
       '     █' + wv(2).slice(0, 26)
     ];
     if (cast) {
-      const row = bobY + 1;
+      const row = (bite && Math.sin(now * 20) > 0 ? 4 : 3) + 1;
       const s = lines[row].split('');
       s[17] = bite ? '◉' : 'o';
       lines[row] = s.join('');
@@ -965,7 +873,7 @@
     $('#quick-inner').querySelectorAll('[data-map]').forEach((b) => (b.onclick = () => {
       closeQuick();
       const bb = world.buildings.find((x) => x.type === 'project' && x.pi === +b.dataset.map);
-      if (bb) teleport(bb.door.x, bb.door.y + 1);
+      if (bb) teleport(bb.door.x, bb.door.y + 6);
     }));
   }
   function openQuick() {
@@ -987,20 +895,17 @@
   /* ---------------- rótulo pixel (nombre) ---------------- */
   function drawBanner(cv, text, maxW, maxCell) {
     let lines = [text];
-    let bm = E.textBitmap(text);
-    let cols = bm[0].length + 1;
+    let cols = E.textBitmap(text)[0].length + 1;
     let cell = Math.floor(Math.min(maxW / cols, maxCell || 12));
     if (cell < 5 && text.indexOf(' ') > 0) {
       const words = text.split(' '), mid = Math.ceil(words.length / 2);
       lines = [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
-      const bms = lines.map((l) => E.textBitmap(l));
-      cols = Math.max(...bms.map((b) => b[0].length)) + 1;
+      cols = Math.max(...lines.map((l) => E.textBitmap(l)[0].length)) + 1;
       cell = Math.floor(Math.min(maxW / cols, maxCell || 12));
     }
     cell = Math.max(3, cell);
-    const cw = Math.round(cell * dpr), ch = Math.round(cell * 1.85 * dpr), hh = ch >> 1;
-    const rowsPerLine = 5;
-    cv.width = cols * cw; cv.height = lines.length * rowsPerLine * ch;
+    const cw = Math.round(cell * dpr), ch = Math.round(cell * ASPECT * dpr), hh = ch >> 1;
+    cv.width = cols * cw; cv.height = lines.length * 5 * ch;
     cv.style.width = cols * cell + 'px';
     const g = cv.getContext('2d');
     const grad = ['#ffe08a', '#ffc46a', '#ffa45e', '#ff8566', '#f86a86', '#d461b8', '#9a62ee'];
@@ -1014,12 +919,10 @@
           if (get(r, c)) col = grad[r];
           else if (get(r - 1, c - 1)) col = '#2a1636';
           if (!col) continue;
-          const x = (c + off) * cw, y = li * rowsPerLine * ch + (r >> 1) * ch + (r & 1 ? hh : 0);
           g.fillStyle = col;
-          g.fillRect(x, y, cw, r & 1 ? ch - hh : hh);
+          g.fillRect((c + off) * cw, li * 5 * ch + (r >> 1) * ch + (r & 1 ? hh : 0), cw, r & 1 ? ch - hh : hh);
         }
     });
-    // trama de "caracteres" sobre las letras
     g.globalCompositeOperation = 'source-atop';
     g.fillStyle = 'rgba(0,0,0,0.18)';
     for (let y = 0; y < cv.height; y += ch) g.fillRect(0, y + ch - Math.max(1, Math.round(dpr)), cv.width, Math.max(1, Math.round(dpr)));
@@ -1043,7 +946,6 @@
     updateNear();
     if (!silent) setTimeout(() => toast('Cada edificio es un proyecto · camina hasta su puerta', 3200), 400);
   }
-
   function initUI() {
     $('#hud-name').textContent = P.name;
     $('#hud-role').textContent = P.role;
@@ -1055,6 +957,7 @@
     $('#btn-quick').onclick = openQuick;
     $('#btn-play').onclick = () => startGame();
     $('#btn-fast').onclick = openQuick;
+    $('#btn-rain').classList.toggle('off', !st.rain);
     $('#intro-tag').textContent = (P.tagline ? P.tagline + ' · ' : '') + PROJ.length + ' proyectos';
     $('#intro-help').innerHTML = isMobile
       ? 'Toca el mapa para moverte · cada edificio es un proyecto'
@@ -1065,7 +968,7 @@
     updateStats();
   }
 
-  /* ---------------- bucle principal ---------------- */
+  /* ---------------- bucle ---------------- */
   let last = performance.now(), miniT = 0;
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -1076,12 +979,10 @@
     if (miniT < 0 && !$('#mapbox').classList.contains('hidden')) { miniT = 0.1; drawMini(); }
     requestAnimationFrame(frame);
   }
-
   window.addEventListener('resize', () => { resize(); sizeMini(); });
   resize(); sizeMini(); initUI();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { resize(); drawBanner($('#banner'), P.name, Math.min(window.innerWidth - 32, 900), 12); });
 
-  // enlaces directos: #rapido o #p/<id>
   const hash = decodeURIComponent(location.hash || '');
   if (hash === '#rapido') openQuick();
   else if (hash.startsWith('#p/')) {

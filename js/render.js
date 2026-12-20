@@ -1,0 +1,197 @@
+/* ==========================================================================
+   RENDER — "shader ASCII"
+   1) cada celda visible recibe luz ambiente (luna) + luces puntuales de color
+   2) color = material × luz (+ emisión); el carácter sale de la luminancia
+   3) se pintan los glifos en blanco y se tiñen de golpe con una imagen
+      de colores (1 píxel por celda) → miles de celdas a 60 fps
+   4) capa de fondo suavizada + bloom para los halos de luz
+   ========================================================================== */
+(function () {
+  'use strict';
+  const E = window.E;
+  const ASPECT = 1.85;
+
+  E.Renderer = class {
+    constructor(world) {
+      this.w = world;
+      this.cols = 0; this.rows = 0;
+      this.colCv = document.createElement('canvas');
+      this.bgCv = document.createElement('canvas');
+      this.bloomCv = document.createElement('canvas');
+      this.bloom2 = document.createElement('canvas');
+      this.glyCv = document.createElement('canvas');
+      this.ambient = [0.62, 0.7, 0.95];
+    }
+    setCell(cw, ch) {
+      this.cw = cw; this.ch = ch;
+      this.atlas = new E.Atlas(cw, ch);
+      this.rampIdx = E.mats.map((m) => Array.from(m.ramp).map((c) => this.atlas.idx(c)));
+      this.codeIdx = new Map();
+      this.cols = 0;
+    }
+    ci(code) {
+      let i = this.codeIdx.get(code);
+      if (i === undefined) { i = this.atlas.idx(String.fromCharCode(code)); this.codeIdx.set(code, i); }
+      return i;
+    }
+    ensure(cols, rows) {
+      if (cols === this.cols && rows === this.rows) return;
+      this.cols = cols; this.rows = rows;
+      const n = cols * rows;
+      this.LR = new Float32Array(n); this.LG = new Float32Array(n); this.LB = new Float32Array(n);
+      this.CI = new Int16Array(n); this.Z = new Float32Array(n);
+      [this.colCv, this.bgCv, this.bloomCv].forEach((c) => { c.width = cols; c.height = rows; });
+      this.bloom2.width = Math.max(1, Math.ceil(cols / 4)); this.bloom2.height = Math.max(1, Math.ceil(rows / 4));
+      this.colCtx = this.colCv.getContext('2d'); this.bgCtx = this.bgCv.getContext('2d'); this.blCtx = this.bloomCv.getContext('2d');
+      this.colImg = this.colCtx.createImageData(cols, rows);
+      this.bgImg = this.bgCtx.createImageData(cols, rows);
+      this.blImg = this.blCtx.createImageData(cols, rows);
+      this.glyCv.width = cols * this.cw; this.glyCv.height = rows * this.ch;
+      this.gly = this.glyCv.getContext('2d');
+    }
+
+    /* Dibuja la vista. lights: [{x,y,r,c:[r,g,b],i}]; dyn(put) pinta lo dinámico. */
+    frame(ctx, camX, camY, vw, vh, t, lights, dyn, opts) {
+      const w = this.w, W = w.W, H = w.H, cw = this.cw, chh = this.ch;
+      const gx0 = Math.floor(camX / cw), gy0 = Math.floor(camY / chh);
+      const offX = Math.round(gx0 * cw - camX), offY = Math.round(gy0 * chh - camY);
+      const cols = Math.ceil(vw / cw) + 2, rows = Math.ceil(vh / chh) + 2;
+      this.ensure(cols, rows);
+      const n = cols * rows;
+      const LR = this.LR, LG = this.LG, LB = this.LB, CI = this.CI, Z = this.Z;
+      const amb = (opts && opts.ambient) || this.ambient;
+      LR.fill(amb[0]); LG.fill(amb[1]); LB.fill(amb[2]);
+
+      // luces puntuales
+      for (const L of lights) {
+        const rx = L.r, ry = L.r / ASPECT;
+        const x0 = Math.max(gx0, Math.floor(L.x - rx)), x1 = Math.min(gx0 + cols - 1, Math.ceil(L.x + rx));
+        const y0 = Math.max(gy0, Math.floor(L.y - ry)), y1 = Math.min(gy0 + rows - 1, Math.ceil(L.y + ry));
+        if (x0 > x1 || y0 > y1) continue;
+        const r2 = L.r * L.r, inv = 1 / L.r, cr = L.c[0] * L.i, cg = L.c[1] * L.i, cb = L.c[2] * L.i;
+        for (let y = y0; y <= y1; y++) {
+          const dy = (y + 0.5 - L.y) * ASPECT, dy2 = dy * dy, row = (y - gy0) * cols - gx0;
+          for (let x = x0; x <= x1; x++) {
+            const dx = x + 0.5 - L.x, d2 = dx * dx + dy2;
+            if (d2 >= r2) continue;
+            let f = 1 - Math.sqrt(d2) * inv; f *= f;
+            const p = row + x;
+            LR[p] += cr * f; LG[p] += cg * f; LB[p] += cb * f;
+          }
+        }
+      }
+
+      const mat = w.mat, alb = w.alb, fch = w.fch, dep = w.dep, emT = w.emT, emR = w.emR, emG = w.emG, emB = w.emB;
+      const mats = E.mats, ramps = this.rampIdx;
+      const col = this.colImg.data, bg = this.bgImg.data, bl = this.blImg.data;
+      const WATER = E.MAT.WATER, TALL = E.MAT.TALL, LEAF = E.MAT.LEAF, PINE = E.MAT.PINE, PINK = E.MAT.PINK, AUT = E.MAT.AUTUMN;
+      const windIdx = [this.atlas.idx('/'), this.atlas.idx('|'), this.atlas.idx('\\'), this.atlas.idx('!')];
+      const blink = (t % 1.4) < 0.7;
+
+      for (let j = 0; j < rows; j++) {
+        const wy = gy0 + j;
+        for (let i = 0; i < cols; i++) {
+          const wx = gx0 + i, p = j * cols + i, q = p * 4;
+          let m, a, code = 0, z = -1e9, er = 0, eg = 0, eb = 0;
+          if (wx < 0 || wy < 0 || wx >= W || wy >= H) {
+            const h = E.hash2(wx, wy, 7);
+            m = h < 0.5 ? LEAF : PINE; a = 0.15 + h * 0.35;
+          } else {
+            const k = wy * W + wx;
+            m = mat[k]; a = alb[k]; code = fch[k]; z = dep[k];
+            const et = emT[k];
+            if (et) {
+              let f = 1;
+              if (et === 2) f = 0.92 + Math.sin(t * 3 + wx * 1.7 + wy) * 0.08; // ventana
+              else if (et === 3) { const h = E.hash2(wx, wy, Math.floor(t * (2 + (wx % 4)) + wy)); f = h < 0.55 ? 1 : h < 0.8 ? 0.25 : 0.05; } // led
+              else if (et === 4) f = blink ? 1 : 0.08; // baliza
+              else if (et === 5) f = Math.random() < 0.015 ? 0.2 : 0.95; // neón
+              else if (et === 6) f = 0.55 + Math.sin(t * 2.4 + wx) * 0.45; // pulso
+              er = emR[k] / 255 * f; eg = emG[k] / 255 * f; eb = emB[k] / 255 * f;
+            }
+          }
+          if (m === WATER) {
+            const v = Math.sin(wx * 0.31 + wy * 0.9 + t * 1.5) + Math.sin(wx * 0.13 - wy * 0.5 - t * 0.9) + Math.sin((wx + wy * 2) * 0.07 + t * 0.6);
+            a = a * 0.55 + (v + 3) / 6 * 0.55;
+          } else if (m === LEAF || m === PINE || m === PINK || m === AUT) {
+            a += Math.sin(t * 1.2 + wx * 0.21 + wy * 0.37) * 0.05;
+          }
+          const M = mats[m];
+          const lr = LR[p], lg = LG[p], lb = LB[p];
+          let r = (M.lo[0] + M.d[0] * a) * lr + er;
+          let g = (M.lo[1] + M.d[1] * a) * lg + eg;
+          let b = (M.lo[2] + M.d[2] * a) * lb + eb;
+          const Y = 0.3 * r + 0.59 * g + 0.11 * b;
+          let c;
+          if (code) c = Y > 0.03 ? this.ci(code) : 0;
+          else {
+            const rp = ramps[m], idx = Math.min(rp.length - 1, Math.floor(Math.min(0.999, Y * 1.25) * rp.length));
+            c = rp[idx];
+            if (m === TALL && c) c = windIdx[(Math.floor(Math.sin(t * 2.2 + wx * 0.18 - wy * 0.05) * 1.6 + 1.6 + (wx * 7 + wy) % 2)) % 4];
+          }
+          CI[p] = c; Z[p] = z;
+          const gb = 1.55;
+          col[q] = Math.min(255, r * 255 * gb); col[q + 1] = Math.min(255, g * 255 * gb); col[q + 2] = Math.min(255, b * 255 * gb); col[q + 3] = 255;
+          bg[q] = Math.min(255, r * 70 + er * 60); bg[q + 1] = Math.min(255, g * 70 + eg * 60); bg[q + 2] = Math.min(255, b * 70 + eb * 60); bg[q + 3] = 255;
+          const bm = er + eg + eb > 0 ? 1 : Y > 0.75 ? (Y - 0.75) * 2 : 0;
+          bl[q] = Math.min(255, (r * bm + er) * 200); bl[q + 1] = Math.min(255, (g * bm + eg) * 200); bl[q + 2] = Math.min(255, (b * bm + eb) * 200); bl[q + 3] = 255;
+        }
+      }
+
+      // elementos dinámicos (personaje, partículas, agua, lluvia…)
+      const self = this;
+      const put = function (wx, wy, ch, r, g, b, baseY, mode) {
+        const i = wx - gx0, j = wy - gy0;
+        if (i < 0 || j < 0 || i >= cols || j >= rows) return;
+        const p = j * cols + i;
+        if (baseY !== undefined && Z[p] > baseY) return;
+        if (mode === 1) { r *= Math.max(0.35, self.LR[p]); g *= Math.max(0.35, self.LG[p]); b *= Math.max(0.4, self.LB[p]); }
+        CI[p] = self.atlas.idx(ch);
+        const q = p * 4;
+        col[q] = Math.min(255, r * 255); col[q + 1] = Math.min(255, g * 255); col[q + 2] = Math.min(255, b * 255);
+        if (mode === 2) { bl[q] = Math.min(255, r * 220); bl[q + 1] = Math.min(255, g * 220); bl[q + 2] = Math.min(255, b * 220); }
+      };
+      put.light = (wx, wy) => { const i = wx - gx0, j = wy - gy0; if (i < 0 || j < 0 || i >= cols || j >= rows) return [0, 0, 0]; const p = j * cols + i; return [LR[p], LG[p], LB[p]]; };
+      if (dyn) dyn(put);
+
+      // composición
+      this.bgCtx.putImageData(this.bgImg, 0, 0);
+      this.colCtx.putImageData(this.colImg, 0, 0);
+      this.blCtx.putImageData(this.blImg, 0, 0);
+      const PW = cols * cw, PH = rows * chh;
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.bgCv, 0, 0, cols, rows, offX, offY, PW, PH);
+
+      const g = this.gly, at = this.atlas, sx = at.sx, sy = at.sy, acv = at.cv;
+      g.globalCompositeOperation = 'source-over';
+      g.clearRect(0, 0, PW, PH);
+      for (let j = 0, p = 0; j < rows; j++) {
+        const y = j * chh;
+        for (let i = 0; i < cols; i++, p++) {
+          const c = CI[p];
+          if (c) g.drawImage(acv, sx[c], sy[c], cw, chh, i * cw, y, cw, chh);
+        }
+      }
+      g.globalCompositeOperation = 'source-in';
+      g.imageSmoothingEnabled = false;
+      g.drawImage(this.colCv, 0, 0, cols, rows, 0, 0, PW, PH);
+      ctx.drawImage(this.glyCv, offX, offY);
+
+      // bloom: halo suave alrededor de luces y emisores
+      if (!opts || opts.bloom !== false) {
+        const b2 = this.bloom2, bc = b2.getContext('2d');
+        bc.imageSmoothingEnabled = true;
+        bc.clearRect(0, 0, b2.width, b2.height);
+        bc.drawImage(this.bloomCv, 0, 0, cols, rows, 0, 0, b2.width, b2.height);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.5;
+        ctx.drawImage(this.bloomCv, 0, 0, cols, rows, offX, offY, PW, PH);
+        ctx.globalAlpha = 0.7;
+        ctx.drawImage(b2, 0, 0, b2.width, b2.height, offX, offY, b2.width * 4 * cw, b2.height * 4 * chh);
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      }
+      return { gx0, gy0, offX, offY, cols, rows };
+    }
+  };
+})();
