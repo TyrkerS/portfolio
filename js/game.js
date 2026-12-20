@@ -159,6 +159,7 @@
   }
   function interact() {
     if (st.mode !== 'play') return;
+    if (st.nearNpc) return talk(st.nearNpc);
     const b = world.doorMap.get(idx(st.x, st.y));
     if (b) return openBuilding(b);
     if (st.near) return interactObject(st.near);
@@ -176,7 +177,9 @@
   function updateHint() {
     if (st.mode !== 'play') return;
     const tap = isMobile;
-    if (st.near) {
+    if (st.nearNpc) {
+      setHint(tap ? `Toca a <b>${esc(st.nearNpc.name)}</b> para hablar` : `Pulsa <kbd>E</kbd> para hablar con <b>${esc(st.nearNpc.name)}</b>`, true);
+    } else if (st.near) {
       const verb = st.near.type === 'fish' ? 'pescar' : st.near.type === 'mail' ? 'ver el contacto' : st.near.type === 'board' ? 'ver el CV' : 'leer';
       setHint(tap ? `Toca <b>${esc(st.near.title)}</b> para ${verb}` : `Pulsa <kbd>E</kbd> para ${verb} · <b>${esc(st.near.title)}</b>`, true);
     } else if (st.nearB) {
@@ -207,6 +210,7 @@
   /* ---------------- actualización ---------------- */
   function update(dt) {
     st.t += dt;
+    updateNpcs(dt); updateBirds(dt);
     st.night += clamp(st.nightT - st.night, -dt * 0.7, dt * 0.7);
     document.body.classList.toggle('day', st.night < 0.5);
     if (st.mode === 'play') {
@@ -334,6 +338,119 @@
   }
   const PLAYER_PAL = makePal();
 
+  /* ---------------- vecinos: pasean por caminos y plaza, y se puede hablar con ellos ---------------- */
+  function bfsFrom(sx, sy, goal, limit) {
+    const prev = new Map(), s0 = idx(sx, sy), q = [s0];
+    prev.set(s0, -1);
+    for (let h = 0; h < q.length && h < (limit || 1e9); h++) {
+      const k = q[h], x = k % W, y = (k / W) | 0;
+      if (k !== s0 && goal(x, y)) {
+        const out = []; let c = k;
+        while (c !== s0) { out.push([c % W, (c / W) | 0]); c = prev.get(c); }
+        return out.reverse();
+      }
+      for (const [dx, dy] of DIR8) {
+        const nx = x + dx, ny = y + dy;
+        if (!canWalk(nx, ny) || (dx && dy && (!canWalk(x + dx, y) || !canWalk(x, y + dy)))) continue;
+        const nk = idx(nx, ny);
+        if (prev.has(nk)) continue;
+        prev.set(nk, k); q.push(nk);
+      }
+    }
+    return null;
+  }
+  const strollCells = [];
+  for (let k = 0; k < W * H; k += 3) { const t = world.T[k]; if ((t === 4 || t === 5) && world.walk[k] && world.reach[k]) strollCells.push(k); }
+  const firstName = (P.name || '').split(' ')[0] || 'quien vive aquí';
+  const LINES = [
+    () => { const p = PROJ[Math.floor(Math.random() * PROJ.length)]; return p ? `¿Has entrado ya en «${p.title}»? Dicen que está muy bien hecho.` : '¡Buenas!'; },
+    () => 'Si tienes prisa, pulsa Q: te lo enseña todo en una sola página.',
+    () => 'De noche las ventanas brillan que da gusto. Prueba a pulsar N.',
+    () => 'Hay ocho bytes escondidos por el pueblo. Yo solo he encontrado uno…',
+    () => 'En el muelle pican bugs. Literalmente.',
+    () => `La casa grande es de ${firstName}. Siempre está programando algo.`,
+    () => 'Todo este pueblo está hecho solo con caracteres. Ni una imagen. ¿A que no lo parece?',
+    () => 'El tablón de la plaza tiene el CV, por si vienes de recursos humanos 😉',
+    () => 'Cuando llueve, el agua del lago hace ondas. Me paso horas mirándolas.',
+    () => 'Cada edificio es un proyecto. Entra por la puerta y te lo cuenta todo.'
+  ];
+  const VILLAGERS = [
+    { name: 'Marta', pal: { C: '#4f9a5a', c: '#356e3e', a: '#45864f', K: '#4f9a5a', H: '#e0c070', h: '#a88a40', P: '#5a4a3a', p: '#3e3328' } },
+    { name: 'Iker', pal: { C: '#6a5acd', c: '#4a3e96', a: '#5d4fba', K: '#6a5acd', H: '#221c1c', h: '#0e0c0c', P: '#3a3a3a', p: '#262626', W: '#6a5acd' } },
+    { name: 'Rosa', pal: { C: '#b07aa8', c: '#80557a', a: '#a06c98', K: '#b07aa8', H: '#e8e8ea', h: '#b0b0b4', P: '#4a3a5a', p: '#33283f', S: '#e8b898' } },
+    { name: 'Leo', pal: { C: '#d8b040', c: '#a07e26', a: '#c49e38', K: '#d8b040', H: '#a0502a', h: '#6a3018', P: '#2a5a6a', p: '#1d4250', S: '#c8906a' } }
+  ];
+  const npcs = VILLAGERS.map((v, i) => {
+    const k = strollCells[Math.floor(((i + 1) / (VILLAGERS.length + 1)) * strollCells.length)] || idx(world.spawn.x, world.spawn.y);
+    return { name: v.name, pal: makePal(v.pal), x: k % W, y: (k / W) | 0, dir: 'down', step: 0, moving: 0, cool: 0, wait: 1 + i, path: [], say: '', sayT: 0, line: i * 3 };
+  });
+  function updateNpcs(dt) {
+    for (const n of npcs) {
+      n.moving = Math.max(0, n.moving - dt);
+      n.sayT = Math.max(0, n.sayT - dt);
+      if (n.wait > 0) { n.wait -= dt; continue; }
+      if (!n.path.length) {
+        const target = strollCells[Math.floor(Math.random() * strollCells.length)];
+        const tx = target % W, ty = (target / W) | 0;
+        if (Math.abs(tx - n.x) + Math.abs(ty - n.y) * 2 > 160) { n.wait = 0.5; continue; }
+        n.path = bfsFrom(n.x, n.y, (x, y) => x === tx && y === ty, 60000) || [];
+        n.wait = n.path.length ? 0 : 1;
+        continue;
+      }
+      n.cool -= dt;
+      if (n.cool > 0) continue;
+      const [nx, ny] = n.path[0];
+      if (st.mode !== 'intro' && Math.abs(nx - st.x) < 6 && Math.abs(ny - st.y) < 2) { n.cool = 0.3; continue; }
+      n.path.shift();
+      const dx = nx - n.x, dy = ny - n.y;
+      if (!canWalk(nx, ny)) { n.path.length = 0; continue; }
+      n.dir = dx > 0 ? 'right' : dx < 0 ? 'left' : dy < 0 ? 'up' : 'down';
+      n.x = nx; n.y = ny; n.step++; n.moving = 0.25;
+      n.cool = dy ? 0.17 : 0.1;
+      if (!n.path.length) n.wait = 2 + Math.random() * 5;
+    }
+    if (st.mode === 'play') {
+      const nn = npcs.find((n) => Math.abs(n.x - st.x) <= 8 && Math.abs(n.y - st.y) <= 3) || null;
+      if (nn !== st.nearNpc) { st.nearNpc = nn; st.hint = ''; updateHint(); }
+    }
+  }
+  function talk(n) {
+    n.say = LINES[n.line++ % LINES.length]();
+    n.sayT = 5.5; n.wait = Math.max(n.wait, 5.5);
+    n.dir = st.x > n.x + 2 ? 'right' : st.x < n.x - 2 ? 'left' : st.y < n.y ? 'up' : 'down';
+  }
+
+  /* ---------------- fauna de día: pájaros y mariposas ---------------- */
+  const birds = [];
+  let birdT = 2;
+  const butterflies = [];
+  (function () {
+    const rng = E.mulberry32(world.seed + 8);
+    const F = new Set([E.MAT.FLOWER_P, E.MAT.FLOWER_Y, E.MAT.FLOWER_W, E.MAT.FLOWER_R, E.MAT.FLOWER_V]);
+    const COLS = [[1, 0.85, 0.3], [1, 0.6, 0.85], [0.95, 0.95, 1], [0.6, 0.8, 1], [1, 0.55, 0.25]];
+    for (let tries = 0; tries < 40000 && butterflies.length < 60; tries++) {
+      const k = Math.floor(rng() * W * H);
+      if (!F.has(world.mat[k])) continue;
+      butterflies.push({ hx: k % W, hy: (k / W) | 0, ph: rng() * 50, c: COLS[Math.floor(rng() * COLS.length)] });
+    }
+  })();
+  function updateBirds(dt) {
+    birdT -= dt;
+    if (birdT < 0 && st.night < 0.5) {
+      birdT = 5 + Math.random() * 7;
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const x0 = dir > 0 ? st.cam.x / CW - 10 : (st.cam.x + canvas.width) / CW + 10;
+      const y0 = st.cam.y / CH + Math.random() * (canvas.height / CH) * 0.7;
+      const n = 3 + Math.floor(Math.random() * 4), vx = dir * (14 + Math.random() * 8), vy = (Math.random() - 0.5) * 3;
+      for (let i = 0; i < n; i++) birds.push({ x: x0 - dir * (i * 3 + Math.random() * 2), y: y0 + Math.abs(i - n / 2) * 1.2, vx, vy, ph: Math.random() * 6, life: 30 });
+    }
+    for (let i = birds.length - 1; i >= 0; i--) {
+      const b = birds[i];
+      b.x += b.vx * dt; b.y += b.vy * dt + Math.sin(st.t * 2 + b.ph) * dt * 0.8; b.life -= dt;
+      if (b.life < 0) birds.splice(i, 1);
+    }
+  }
+
   // x,y = celda de los pies (centro). La figura ocupa x-3..x+3, y-7..y.
   function drawPerson(put, x, y, dir, frame, pal, lantern, glow) {
     const rows = SPR[dir][frame].slice();
@@ -388,6 +505,10 @@
       const lp = lanternPos();
       lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 32, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
     }
+    if (night > 0.3) for (const n of npcs) {
+      const [lc] = LANTERN[n.dir];
+      lightsFrame.push({ x: n.x - 3 + lc + 0.5, y: n.y - 0.5, r: 22, c: [1, 0.72, 0.4], i: 0.8 * night });
+    }
     if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
       const pulse = Math.max(0, Math.sin(t * 1.7 + f.ph * 3));
@@ -423,8 +544,22 @@
           put(Math.round(l.x + Math.cos(a) * 3), Math.round(l.y + Math.sin(a * 1.3) * 1.5), '.', 1, 0.95, 0.8, undefined, 2);
         }
       }
+      const spr = npcs.map((n) => ({ y: n.y, fn: () => drawPerson(put, n.x, n.y, n.dir, n.moving > 0 ? 1 + (Math.floor(n.step / 3) % 2) : 0, n.pal, night > 0.4, night > 0.4) }));
+      if (st.mode !== 'intro') spr.push({ y: st.y + 0.1, fn: () => drawPlayer(put) });
+      spr.sort((a, b) => a.y - b.y).forEach((s) => s.fn());
+      if (night < 0.6) {
+        for (const f of butterflies) {
+          if (f.hx < vx0 || f.hx > vx1 || f.hy < vy0 || f.hy > vy1) continue;
+          const x = f.hx + Math.sin(t * 0.6 + f.ph) * 7 + Math.sin(t * 2.3 + f.ph * 3) * 1.5, y = f.hy + Math.sin(t * 0.9 + f.ph * 2) * 2.5 - 1;
+          put(Math.round(x), Math.round(y), Math.sin(t * 14 + f.ph) > 0 ? 'Ж' : 'ж', f.c[0], f.c[1], f.c[2], 1e9, 1);
+        }
+        for (const b of birds) {
+          const fl = Math.sin(t * 11 + b.ph);
+          put(Math.round(b.x), Math.round(b.y), fl > 0.3 ? 'v' : fl < -0.3 ? '^' : '-', 0.12, 0.12, 0.15, 1e9, 0);
+          put(Math.round(b.x + 4), Math.round(b.y + 9), '.', 0.03, 0.05, 0.03, 1e9, 0);
+        }
+      }
       if (st.mode !== 'intro') {
-        drawPlayer(put);
         if (st.path.length) {
           const [tx, ty] = st.path[st.path.length - 1];
           if ((t * 3) % 1 < 0.65) put(tx, ty, 'x', 1, 0.7, 0.3, undefined, 2);
@@ -478,6 +613,29 @@
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
       ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.8) * CH - oy);
+      for (const n of npcs) {
+        if (n.sayT <= 0 && st.nearNpc !== n) continue;
+        const x = (n.x + 0.5) * CW - ox, y0 = (n.y - 8.2) * CH - oy;
+        if (n.sayT <= 0) {
+          ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`; ctx.fillStyle = 'rgba(255,240,200,0.85)';
+          ctx.fillText(n.name, x, y0 - fs * 0.3); continue;
+        }
+        ctx.font = `600 ${Math.round(fs * 0.9)}px ${E.FONT}`;
+        const words = n.say.split(' '), lines = []; let cur = '';
+        words.forEach((w) => { if ((cur + ' ' + w).trim().length > 30) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); });
+        if (cur) lines.push(cur);
+        const lh = fs * 1.2, tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + fs * 1.4, th = lines.length * lh + fs * 1.6;
+        const bx = clamp(x - tw / 2, 8, canvas.width - tw - 8), by = y0 - th - fs * 0.6;
+        ctx.globalAlpha = Math.min(1, n.sayT * 2);
+        ctx.fillStyle = 'rgba(250,244,228,0.96)'; ctx.strokeStyle = '#2a2a2a'; ctx.lineWidth = Math.max(1, dpr * 1.5);
+        ctx.beginPath(); ctx.rect(bx, by, tw, th); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x - fs * 0.5, by + th); ctx.lineTo(x, by + th + fs * 0.7); ctx.lineTo(x + fs * 0.4, by + th); ctx.fill();
+        ctx.fillStyle = '#7a4a1a'; ctx.textAlign = 'left';
+        ctx.font = `700 ${Math.round(fs * 0.8)}px ${E.FONT}`; ctx.fillText(n.name.toUpperCase(), bx + fs * 0.7, by + fs * 0.75);
+        ctx.font = `600 ${Math.round(fs * 0.9)}px ${E.FONT}`; ctx.fillStyle = '#1e1e22';
+        lines.forEach((l, i) => ctx.fillText(l, bx + fs * 0.7, by + fs * 1.65 + i * lh));
+        ctx.textAlign = 'center'; ctx.globalAlpha = 1;
+      }
       if (st.near) {
         const [cx, cy] = st.near.cells[0];
         const text = st.near.title.toUpperCase();
@@ -570,6 +728,12 @@
     if (!inb(x, y)) return;
     const o = world.occ[idx(x, y)];
     if (o >= 0) return goToBuilding(world.buildings[o]);
+    for (const n of npcs) if (Math.abs(n.x - x) <= 3 && y >= n.y - 8 && y <= n.y + 1) {
+      if (Math.abs(n.x - st.x) <= 8 && Math.abs(n.y - st.y) <= 3) return talk(n);
+      const p = bfs((a, b) => Math.abs(a - n.x) <= 6 && Math.abs(b - n.y) <= 2);
+      if (p) { st.path = p; st.arrive = { type: 'npc', npc: n, cells: [[n.x, n.y]], r: 0 }; }
+      return;
+    }
     for (const ob of world.objects) if (ob.cells.some(([cx, cy]) => Math.abs(cx - x) <= 6 && cy - y >= -1 && cy - y <= 7)) return goToObject(ob);
     goToCell(x, y);
   });
@@ -792,6 +956,7 @@
       <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> brillando por el mapa y un muelle donde se pica bastante. Sin prisa 🙂</p>`, 'sign');
   }
   function interactObject(o) {
+    if (o.type === 'npc') return talk(o.npc);
     if (o.type === 'sign') openWelcome();
     else if (o.type === 'mail') openContact();
     else if (o.type === 'board') openAbout();
@@ -1058,5 +1223,5 @@
     if (i >= 0) { startGame(true); openProject(i); }
   }
   requestAnimationFrame(frame);
-  Object.assign(window.__game, { openProject, openAbout, openFishing, openQuick, teleport });
+  Object.assign(window.__game, { openProject, openAbout, openFishing, openQuick, teleport, npcs });
 })();

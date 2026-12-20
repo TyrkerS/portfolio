@@ -304,13 +304,18 @@
         } else if (t === 5) {
           const d = plazaD(x, y);
           mat[k] = MT.STONE;
-          if (d > 0.93) { alb[k] = 0.22 + h * 0.12; fch[k] = h < 0.5 ? 111 : 0; }
+          if (d > 0.93) { alb[k] = 0.5 + h * 0.15; fch[k] = (x + y) % 2 ? 61 : 45; }
           else {
-            const tx = x - cx + 300, ty = y - cy + 300, off = Math.floor(ty / 3) % 2 ? 4 : 0;
-            const sv = (tx + off) % 8 === 0, sh = ty % 3 === 0;
-            if (sv && sh) { alb[k] = 0.2; fch[k] = 43; }
-            else if (sv || sh) { alb[k] = 0.12 + h * 0.08; fch[k] = h < 0.3 ? 46 : 0; }
-            else { alb[k] = 0.28 + noise(x * 0.3, y * 0.5) * 0.22 + (h - 0.5) * 0.12; if (h > 0.93) fch[k] = 58; }
+            // adoquines irregulares: cada piedra tiene su tono y un borde iluminado arriba
+            const ty = y - cy + 300, row = Math.floor(ty / 2), off = (row % 3) * 2;
+            const tx = x - cx + 300 + off, col = Math.floor(tx / 5);
+            const jx = tx % 5, jy = ty % 2, sh = E.hash2(col, row, seed + 40);
+            if (jx === 0) { alb[k] = 0.05; fch[k] = 0; }
+            else {
+              alb[k] = 0.24 + sh * 0.3 + (jy === 0 ? 0.12 : -0.06) + (jx === 1 ? 0.06 : jx === 4 ? -0.08 : 0) + (noise(x * 0.08, y * 0.15) - 0.5) * 0.2;
+              fch[k] = jy === 1 && jx === 4 ? 46 : 0;
+              if (h > 0.985) { mat[k] = MT.MOSS; alb[k] = 0.6; fch[k] = 44; }
+            }
           }
         } else if (t === 6) {
           mat[k] = MT.WOOD; alb[k] = 0.4 + h * 0.25; fch[k] = pier && pier.vertical ? (x % 7 === 0 ? 124 : 61) : (y % 3 === 0 ? 61 : 124);
@@ -814,6 +819,63 @@
       objects.push({ type: 'mail', title: 'Buzón · Contacto', cells: [[x, y]], r: 4 });
     }
 
+    /* ---------- 9a. mobiliario de la plaza y detalles de pradera ---------- */
+    const plazaFree = (x0, y0, w, h) => {
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = idx(x0 + i, y0 - j); if (T[k] !== 5 || solid[k] || isPath[k]) return false; }
+      return true;
+    };
+    [[cx - 18, cy - 9], [cx + 13, cy - 9], [cx - 18, cy + 9], [cx + 3, cy + 12]].forEach(([x, y], i) => {
+      if (i < 3 && plazaFree(x, y, 6, 2)) {
+        for (let c = 0; c < 6; c++) { solid[idx(x + c, y)] = 1; T[idx(x + c, y)] = 8; }
+        stampList.push({ y, fn: () => { for (let c = 0; c < 6; c++) { P(x + c, y - 1, MT.WOOD, 0.8 - c * 0.07, c === 0 || c === 5 ? '╓' : '═', y + 0.5); P(x + c, y, MT.WOOD, 0.45 - c * 0.04, c === 0 || c === 5 ? '║' : c % 2 ? '_' : null, y + 0.5); } } });
+      } else if (plazaFree(x, y, 5, 3)) {
+        for (let c = 0; c < 5; c++) { solid[idx(x + c, y)] = 1; T[idx(x + c, y)] = 8; }
+        stampList.push({ y, fn: () => {
+          for (let c = 0; c < 5; c++) {
+            P(x + c, y, MT.STONE, 0.6 - c * 0.08, c === 0 || c === 4 ? '|' : '_', y + 0.5);
+            P(x + c, y - 1, c % 2 ? MT.FLOWER_P : MT.FLOWER_Y, 0.85, c % 2 ? '*' : 'o', y + 0.5);
+            P(x + c, y - 2, MT.LEAF, 0.5 + c * 0.05, c === 2 ? '♣' : '"', y + 0.5);
+          }
+        } });
+      }
+    });
+    const DETAILS = {
+      stump(x, y) {
+        P(x - 1, y - 1, MT.WOOD, 0.85, '(', y + 0.5); P(x, y - 1, MT.WOOD, 0.95, '@', y + 0.5); P(x + 1, y - 1, MT.WOOD, 0.7, ')', y + 0.5);
+        P(x - 2, y, MT.TRUNK, 0.6, '/', y + 0.5); P(x - 1, y, MT.TRUNK, 0.55, '|', y + 0.5); P(x, y, MT.TRUNK, 0.45, '|', y + 0.5); P(x + 1, y, MT.TRUNK, 0.35, '|', y + 0.5); P(x + 2, y, MT.TRUNK, 0.3, '\\', y + 0.5);
+        solid[idx(x, y)] = 1;
+      },
+      log(x, y) {
+        for (let c = -4; c <= 3; c++) P(x + c, y, MT.TRUNK, 0.35 + (c + 4) * 0.04, c === -4 ? '(' : c === 3 ? ')' : '=', y + 0.5);
+        for (let c = -3; c <= 2; c++) P(x + c, y - 1, MT.TRUNK, 0.6, '_', y + 0.5);
+        P(x - 4, y, MT.WOOD, 0.9, '@', y + 0.5);
+        P(x + 1, y - 2, MT.MOSS, 0.7, ',', y + 0.5);
+        for (let c = -4; c <= 3; c++) solid[idx(x + c, y)] = 1;
+      },
+      shrooms(x, y, rr) {
+        for (let i = 0; i < 4; i++) {
+          const ox = x + Math.round((rr() - 0.5) * 7), oy = y + Math.round((rr() - 0.5) * 2);
+          P(ox, oy, rr() < 0.6 ? MT.FLOWER_R : MT.SAND, 0.85, rr() < 0.5 ? '♠' : 'ɵ', oy + 0.5);
+        }
+      },
+      clover(x, y, rr) {
+        for (let i = 0; i < 10; i++) { const ox = x + Math.round((rr() - 0.5) * 9), oy = y + Math.round((rr() - 0.5) * 3); P(ox, oy, MT.TALL, 0.7 + rr() * 0.3, rr() < 0.3 ? '♣' : '%', oy + 0.5); }
+      }
+    };
+    for (let n = 0, tries = 0; n < S / 1400 && tries < 30000; tries++) {
+      const x = 8 + Math.floor(rng() * (W - 16)), y = 8 + Math.floor(rng() * (H - 16));
+      if (!freeOk(x, y, 5, 2) || used[idx(x, y)]) continue;
+      markUsed(x, y, 6, 2);
+      const r = rng(), kind = r < 0.22 ? 'stump' : r < 0.4 ? 'log' : r < 0.65 ? 'shrooms' : 'clover';
+      const sr = E.mulberry32((x * 17 + y * 3) | 0);
+      stampList.push({ y, fn: () => DETAILS[kind](x, y, sr) });
+      n++;
+    }
+    // hojas caídas bajo los árboles de otoño y piedrecitas en los caminos
+    for (let k = 0; k < S; k++) {
+      if (T[k] === 4 && mat[k] === MT.DIRT && E.hash2(k, 7, seed) < 0.025) { fch[k] = E.hash2(k, 8, seed) < 0.5 ? 46 : 176; alb[k] = 0.75; }
+    }
+
     /* ---------- 9b. integración: árboles detrás, parterres, vallas y objetos ---------- */
     const spotFree = (x0, y0, w, h) => {
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
@@ -954,6 +1016,14 @@
     });
 
     stampList.sort((a, b) => a.y - b.y).forEach((s) => s.fn());
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = idx(x, y);
+      if (mat[k] !== MT.AUTUMN || dep[k] < -1e8) continue;
+      for (let j = 1; j <= 6; j++) {
+        const kk = idx(x, y + j);
+        if (inb(x, y + j) && dep[kk] < -1e8 && T[kk] === 0 && E.hash2(x, y + j, seed + 50) < 0.04) { mat[kk] = MT.AUTUMN; alb[kk] = 0.7; fch[kk] = E.hash2(x, y, 3) < 0.5 ? 44 : 39; }
+      }
+    }
 
     /* ---------- 9c. paredes vividas: hiedra, suciedad en la base y sombra de contacto ---------- */
     const WALLM = new Set([MT.PLASTER, MT.BRICK, MT.STONE, MT.METAL, MT.DARK, MT.WOOD]);
