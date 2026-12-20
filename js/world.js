@@ -338,6 +338,24 @@
       light(cx + 0.5, cy - 2, 18, '#5fb8ff', 0.35);
     }
 
+    /* ---------- 7b. suelo alrededor de los edificios (grava, matas) ---------- */
+    buildings.forEach((b) => {
+      for (let y = b.y + b.foot - 2; y <= b.y + b.h + 4; y++)
+        for (let x = b.x - 5; x <= b.x + b.w + 4; x++) {
+          if (!inb(x, y)) continue;
+          const k = idx(x, y);
+          if (T[k] !== 0 || solid[k]) continue;
+          const dx = Math.max(b.x - x, x - (b.x + b.w - 1), 0), dy = Math.max(y - (b.y + b.h - 1), 0);
+          const d = dx / 4 + dy / 3.2, n = noise3(x * 0.35, y * 0.6), h = E.hash2(x, y, seed + 9);
+          if (d < 0.55 + (n - 0.5) * 0.9) {
+            mat[k] = MT.DIRT; alb[k] = 0.22 + h * 0.22 + n * 0.1;
+            fch[k] = h < 0.18 ? 46 : h < 0.26 ? 44 : h > 0.97 ? 111 : 0;
+          } else if (d < 1.1 + (n - 0.5)) {
+            if (h < 0.45) { mat[k] = MT.TALL; alb[k] = 0.4 + h * 0.6; } else alb[k] *= 0.85;
+          }
+        }
+    });
+
     /* ---------- 8. edificios: dibujo ---------- */
     function builder(b) {
       const base = b.y + b.h - 0.5;
@@ -796,7 +814,185 @@
       objects.push({ type: 'mail', title: 'Buzón · Contacto', cells: [[x, y]], r: 4 });
     }
 
+    /* ---------- 9b. integración: árboles detrás, parterres, vallas y objetos ---------- */
+    const spotFree = (x0, y0, w, h) => {
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const x = x0 + i, y = y0 - j;
+        if (!inb(x, y)) return false;
+        const k = idx(x, y);
+        if (T[k] !== 0 || solid[k] || isPath[k]) return false;
+      }
+      return true;
+    };
+    const Q = (x, y, m, a, ch, base) => P(x, y, m, a, ch, base + 0.5);
+    const PROPS = {
+      crates(x, y) {
+        for (let i = 0; i < 2; i++) {
+          const ox = x + i * 4;
+          ['[=]', '[#]'].forEach((row, j) => { for (let c = 0; c < 3; c++) Q(ox + c, y - 1 + j, MT.WOOD, 0.62 - c * 0.14 - j * 0.1, row[c], y); });
+        }
+        ['[=]'].forEach((row) => { for (let c = 0; c < 3; c++) Q(x + 2 + c, y - 2, MT.WOOD, 0.7 - c * 0.15, row[c], y); });
+        return 7;
+      },
+      barrels(x, y) {
+        for (let i = 0; i < 3; i++) {
+          const ox = x + i * 3;
+          for (let c = 0; c < 3; c++) {
+            const a = 0.15 + E.lambert(c - 1, 0, 0.8) * 0.75;
+            Q(ox + c, y - 1, MT.WOOD, a, c === 0 ? '(' : c === 2 ? ')' : '=', y);
+            Q(ox + c, y, MT.WOOD, a * 0.85, c === 0 ? '(' : c === 2 ? ')' : '-', y);
+          }
+        }
+        return 9;
+      },
+      logs(x, y) {
+        const rows = [' oOo ', 'oOoOo', 'OoOoO'];
+        rows.forEach((r, j) => { for (let c = 0; c < 5; c++) if (r[c] !== ' ') Q(x + c, y - 2 + j, j === 0 ? MT.TRUNK : MT.WOOD, 0.75 - j * 0.12 - c * 0.05, r[c], y); });
+        Q(x + 5, y, MT.TRUNK, 0.5, '/', y);
+        return 6;
+      },
+      garden(x, y) {
+        for (let j = 0; j < 4; j++) for (let c = 0; c < 10; c++) {
+          if (j % 2 === 0) Q(x + c, y - 3 + j, MT.LEAF, 0.55 + E.hash2(x + c, y + j, 4) * 0.4, c % 2 ? 'ψ' : '"', y);
+          else Q(x + c, y - 3 + j, MT.DIRT, 0.3, '~', y);
+        }
+        return 10;
+      },
+      bench(x, y) {
+        for (let c = 0; c < 6; c++) {
+          Q(x + c, y - 1, MT.WOOD, 0.75 - c * 0.06, '_', y);
+          Q(x + c, y, MT.WOOD, 0.4, c === 0 || c === 5 ? '|' : c === 1 ? '‾' : null, y);
+        }
+        return 6;
+      },
+      tanks(x, y) {
+        for (let i = 0; i < 2; i++) for (let j = 0; j < 3; j++) for (let c = 0; c < 3; c++) {
+          const a = 0.15 + E.lambert(c - 1, j === 0 ? -0.6 : 0, 0.8) * 0.8;
+          Q(x + i * 4 + c, y - 2 + j, MT.METAL, a, j === 0 ? (c === 1 ? '‾' : c === 0 ? '(' : ')') : c === 1 ? (j === 1 ? '▒' : '_') : '|', y);
+        }
+        return 7;
+      },
+      ac(x, y) {
+        for (let c = 0; c < 6; c++) {
+          Q(x + c, y - 1, MT.METAL, 0.65 - c * 0.07, c === 0 ? '[' : c === 5 ? ']' : '=', y);
+          Q(x + c, y, MT.METAL, 0.45 - c * 0.05, c === 0 ? '[' : c === 5 ? ']' : c === 2 || c === 3 ? '@' : '#', y);
+        }
+        return 6;
+      },
+      telescope(x, y) {
+        Q(x + 3, y - 3, MT.METAL, 0.85, '/', y); Q(x + 4, y - 4, MT.METAL, 0.9, 'o', y);
+        Q(x + 2, y - 2, MT.METAL, 0.7, '/', y);
+        Q(x + 1, y - 1, MT.DARK, 0.5, '/', y); Q(x + 2, y - 1, MT.DARK, 0.5, '|', y); Q(x + 3, y - 1, MT.DARK, 0.5, '\\', y);
+        Q(x, y, MT.DARK, 0.4, '/', y); Q(x + 2, y, MT.DARK, 0.4, '|', y); Q(x + 4, y, MT.DARK, 0.4, '\\', y);
+        return 5;
+      }
+    };
+    const KITS = {
+      house: ['logs', 'garden'], shop: ['crates', 'barrels'], lab: ['tanks', 'crates'], datacenter: ['ac', 'ac'],
+      library: ['bench', 'bench'], workshop: ['barrels', 'crates'], observatory: ['telescope', 'bench']
+    };
+    const PROP_W = { crates: 7, barrels: 9, logs: 6, garden: 10, bench: 6, tanks: 7, ac: 6, telescope: 5 };
+    const PROP_H = { crates: 3, barrels: 2, logs: 3, garden: 4, bench: 2, tanks: 3, ac: 2, telescope: 5 };
+    buildings.forEach((b) => {
+      const br = E.mulberry32(seed + b.bi * 53);
+      const base = b.y + b.h - 1;
+      // árboles detrás del edificio: asoman por encima y por los lados del tejado
+      [[3 + Math.floor(br() * 4), 0], [b.w - 4 - Math.floor(br() * 4), 1]].forEach(([ox, side]) => {
+        if (b.kind === 'datacenter' && side === 0) return;
+        const tx = b.x + ox, ty = b.y + Math.max(b.foot + 1, Math.floor(b.h * 0.55));
+        const sr = E.mulberry32((tx * 7 + ty * 13) | 0);
+        const pine = b.kind === 'observatory' || b.kind === 'lab' ? br() < 0.7 : br() < 0.3;
+        stampList.push({ y: ty, fn: () => shadows.push(pine ? pineTree(tx, ty, 14 + Math.floor(sr() * 8), sr) : roundTree(tx, ty, 7 + sr() * 3, br() < 0.2 ? 'autumn' : 'green', sr)) });
+      });
+      // parterre de flores pegado a la fachada
+      stampList.push({
+        y: base + 0.6, fn: () => {
+          const y = base + 1;
+          for (let x = b.x + 1; x < b.x + b.w - 1; x++) {
+            if (Math.abs(x - b.door.x) < 5) continue;
+            const k = idx(x, y);
+            if (T[k] !== 0 || solid[k] || isPath[k]) continue;
+            const h = E.hash2(x, y, seed + 21);
+            if (h < 0.55) P(x, y, FLOWERS[Math.floor(E.hash2(x, b.bi, 5) * 5)], 0.75 + h * 0.3, h < 0.3 ? '*' : 'o', y + 0.5);
+            else P(x, y, MT.LEAF, 0.35 + h * 0.4, h < 0.8 ? '"' : 'ʬ', y + 0.5);
+            solid[k] = 1; T[k] = 8;
+          }
+        }
+      });
+      // objetos según el tipo de edificio
+      const kit = KITS[b.kind] || [];
+      const yy = base + 4;
+      [[b.x + 1, kit[0]], [b.x + b.w - 1 - (PROP_W[kit[1]] || 6), kit[1]]].forEach(([px, name]) => {
+        if (!name) return;
+        for (let dy = 0; dy < 4; dy++) {
+          const y = yy + dy;
+          if (!spotFree(px - 1, y + 1, PROP_W[name] + 2, PROP_H[name] + 2)) continue;
+          for (let j = 0; j < PROP_H[name]; j++) for (let i = 0; i < PROP_W[name]; i++) { const k = idx(px + i, y - j); T[k] = 8; if (j === 0) solid[k] = 1; }
+          stampList.push({ y, fn: () => PROPS[name](px, y) });
+          break;
+        }
+      });
+      // valla de madera delimitando el jardín delantero
+      if (b.kind === 'house' || b.kind === 'observatory' || b.kind === 'library') {
+        const fy = base + 9, white = b.kind === 'house';
+        const cells = [];
+        for (let x = b.x - 3; x <= b.x + b.w + 2; x++) {
+          if (Math.abs(x - b.door.x) < 7) continue;
+          let ok = true;
+          for (let j = 0; j < 2; j++) { const k = idx(x, fy - j); if (!inb(x, fy - j) || T[k] !== 0 || solid[k] || isPath[k]) ok = false; }
+          if (ok) cells.push(x);
+        }
+        cells.forEach((x) => { solid[idx(x, fy)] = 1; T[idx(x, fy)] = 8; T[idx(x, fy - 1)] = 8; });
+        stampList.push({
+          y: fy, fn: () => cells.forEach((x) => {
+            const post = (x - b.x) % 3 === 0, m = white ? MT.PLASTER : MT.WOOD;
+            P(x, fy - 1, m, white ? 0.75 : 0.6, post ? '┬' : '─', fy + 0.5);
+            if (post) P(x, fy, m, white ? 0.6 : 0.45, '│', fy + 0.5);
+          })
+        });
+      }
+    });
+
     stampList.sort((a, b) => a.y - b.y).forEach((s) => s.fn());
+
+    /* ---------- 9c. paredes vividas: hiedra, suciedad en la base y sombra de contacto ---------- */
+    const WALLM = new Set([MT.PLASTER, MT.BRICK, MT.STONE, MT.METAL, MT.DARK, MT.WOOD]);
+    buildings.forEach((b) => {
+      const br = E.mulberry32(seed + 900 + b.bi);
+      const bot = b.y + b.h - 1;
+      const ivy = b.kind !== 'datacenter' && b.kind !== 'lab';
+      const sides = ivy ? (br() < 0.5 ? [0] : [1]).concat(b.kind === 'library' || b.kind === 'house' ? [0, 1] : []) : [];
+      [...new Set(sides)].forEach((side) => {
+        const hh = Math.round((b.h - b.foot) * (0.55 + br() * 0.4)) + (b.kind === 'house' ? 4 : 0);
+        for (let r = 0; r < hh; r++) {
+          const y = bot - r, f = Math.sqrt(1 - r / hh);
+          const w = Math.round((2 + noise3(r * 0.4, b.bi * 3 + side) * 6) * f);
+          for (let i = 0; i < w; i++) {
+            const x = side === 0 ? b.x + i : b.x + b.w - 1 - i;
+            if (Math.abs(x - b.door.x) < 5) continue;
+            const k = idx(x, y);
+            if (occ[k] !== b.bi || emT[k] || E.hash2(x, y, seed + 31) < 0.18) continue;
+            const h = E.hash2(x, y, seed + 32);
+            mat[k] = h < 0.06 ? MT.FLOWER_W : MT.LEAF;
+            alb[k] = 0.15 + noise3(x * 0.5, y * 0.8) * 0.55 + (side === 0 ? 0.15 : 0);
+            fch[k] = h < 0.06 ? 42 : i === w - 1 ? (h < 0.5 ? 59 : 44) : h < 0.25 ? 38 : h < 0.45 ? 37 : 0;
+          }
+        }
+      });
+      for (let x = b.x; x < b.x + b.w; x++) {
+        for (let r = 0; r < 3; r++) {
+          const k = idx(x, bot - r);
+          if (occ[k] !== b.bi || emT[k] || !WALLM.has(mat[k])) continue;
+          alb[k] *= 0.72 + r * 0.1;
+          if (r === 0 && Math.abs(x - b.door.x) > 3 && E.hash2(x, bot, seed + 33) < 0.3) { mat[k] = MT.MOSS; alb[k] = 0.5; fch[k] = 44; }
+        }
+        for (let r = 1; r <= 2; r++) {
+          const k = idx(x, bot + r);
+          if (inb(x, bot + r) && dep[k] < -1e8) alb[k] *= r === 1 ? 0.5 : 0.78;
+        }
+      }
+    });
+
 
     /* ---------- 10. sombras proyectadas (luna desde arriba-izquierda) ---------- */
     const isGround = (k) => dep[k] < -1e8;
