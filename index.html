@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Portfolio · Ingeniero Informático</title>
+  <meta name="description" content="Portfolio interactivo: explora un pequeño mundo hecho de caracteres donde cada edificio es un proyecto.">
+  <meta name="theme-color" content="#08110c">
+  <meta property="og:title" content="Portfolio interactivo">
+  <meta property="og:description" content="Explora mis proyectos caminando por un mundo ASCII… o mira la vista rápida en 30 segundos.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="world" aria-label="Mapa del portfolio. Usa las flechas o toca para moverte."></canvas>
+  <div id="vignette" aria-hidden="true"></div>
+  <div id="scanlines" aria-hidden="true"></div>
+
+  <!-- HUD -->
+  <header id="hud" class="hidden">
+    <div class="who">
+      <span class="dot" title="Disponible"></span>
+      <div>
+        <div class="name" id="hud-name"></div>
+        <div class="role" id="hud-role"></div>
+      </div>
+    </div>
+    <nav class="actions">
+      <button id="btn-quick" class="btn-primary" title="Vista rápida (Q)">⚡<span class="lbl"> Vista rápida</span></button>
+      <a id="lnk-cv" class="btn" target="_blank" rel="noopener" title="Descargar CV">▤<span class="lbl"> CV</span></a>
+      <a id="lnk-gh" class="btn" target="_blank" rel="noopener" title="GitHub">⌥<span class="lbl"> GitHub</span></a>
+      <a id="lnk-in" class="btn" target="_blank" rel="noopener" title="LinkedIn">in<span class="lbl"> LinkedIn</span></a>
+      <button id="btn-mail" class="btn" title="Contacto">✉<span class="lbl"> Contacto</span></button>
+    </nav>
+  </header>
+
+  <div id="stats" class="hidden">
+    <span id="stat-proj" title="Proyectos visitados">⌂ 0/0</span>
+    <span id="stat-bytes" title="Bytes encontrados">◆ 0/8</span>
+    <span id="stat-fish" title="Peces pescados">&gt;&lt;&gt; 0/7</span>
+  </div>
+
+  <div id="mapbox" class="hidden">
+    <canvas id="minimap" title="Toca un punto para ir allí"></canvas>
+    <div class="maplbl">MAPA · toca para viajar</div>
+  </div>
+  <button id="btn-map" class="hidden" title="Mapa (M)">▦</button>
+  <div id="zoom" class="hidden"><button id="zin" title="Acercar (+)">+</button><button id="zout" title="Alejar (−)">−</button></div>
+
+  <div id="hint" class="hidden"></div>
+  <div id="toast"></div>
+
+  <!-- Ventana genérica (proyectos, sobre mí, contacto, pesca...) -->
+  <div id="panel" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="win">
+      <div class="titlebar">
+        <span class="tb-l">┤ <span id="panel-title"></span> ├</span>
+        <button class="close" id="panel-close" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="body" id="panel-body"></div>
+    </div>
+  </div>
+
+  <!-- Vista rápida para recruiters -->
+  <div id="quick" class="overlay hidden" role="dialog" aria-modal="true">
+    <div class="quick-inner" id="quick-inner"></div>
+  </div>
+
+  <!-- Pantalla de inicio -->
+  <div id="intro" class="overlay">
+    <div class="intro-box">
+      <canvas id="banner"></canvas>
+      <div class="intro-role"><span id="type"></span><span class="cursor">█</span></div>
+      <div class="intro-tag" id="intro-tag"></div>
+      <div class="intro-buttons">
+        <button id="btn-play" class="big">▶ EXPLORAR EL MUNDO</button>
+        <button id="btn-fast" class="big alt">⚡ VISTA RÁPIDA <small>(30 s)</small></button>
+      </div>
+      <div class="intro-help" id="intro-help"></div>
+    </div>
+  </div>
+
+  <noscript>
+    <div style="padding:2rem;color:#eee;font-family:monospace">Este portfolio necesita JavaScript para mostrar el mundo interactivo.</div>
+  </noscript>
+
+  <script src="js/data.js?v=5"></script>
+  <script src="js/engine.js?v=5"></script>
+  <script src="js/world.js?v=5"></script>
+  <script src="js/game.js?v=5"></script>
+</body>
+</html>
