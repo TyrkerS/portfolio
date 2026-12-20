@@ -30,10 +30,16 @@
     const w = window.innerWidth, h = window.innerHeight;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     isMobile = w < 761;
-    let base = isMobile ? w / 74 : w / 175;
-    base = clamp(base, isMobile ? 4.6 : 6, 9) * zoom;
-    CW = Math.max(4, Math.round(base * dpr));
-    CH = Math.round(CW * ASPECT);
+    let base = isMobile ? w / 60 : w / 150;
+    base = clamp(base, isMobile ? 5.6 : 7, 10.5) * zoom;
+    if (st.pixel) {
+      // en pixel art: celdas pares para que cada subpíxel (2×4) sea entero
+      CW = Math.max(4, Math.round((base * dpr) / 2) * 2);
+      CH = Math.max(8, Math.round((CW * ASPECT) / 4) * 4);
+    } else {
+      CW = Math.max(4, Math.round(base * dpr));
+      CH = Math.round(CW * ASPECT);
+    }
     R.setCell(CW, CH);
     snapCamera();
   }
@@ -45,7 +51,7 @@
     lastDoor: -1, arrive: null, near: null, nearB: null, hint: '', moved: false,
     bytes: store.get('pf_bytes', []), fish: store.get('pf_fish', []), visited: store.get('pf_visited', []),
     rain: store.get('pf_rain', true), labels: [], panel: null, panelProject: -1,
-    nightT: 1, night: 1
+    nightT: 1, night: 1, pixel: store.get('pf_pixel', false)
   };
   {
     const hr = new Date().getHours();
@@ -159,7 +165,6 @@
   }
   function interact() {
     if (st.mode !== 'play') return;
-    if (st.nearNpc) return talk(st.nearNpc);
     const b = world.doorMap.get(idx(st.x, st.y));
     if (b) return openBuilding(b);
     if (st.near) return interactObject(st.near);
@@ -177,10 +182,8 @@
   function updateHint() {
     if (st.mode !== 'play') return;
     const tap = isMobile;
-    if (st.nearNpc) {
-      setHint(tap ? `Toca a <b>${esc(st.nearNpc.name)}</b> para hablar` : `Pulsa <kbd>E</kbd> para hablar con <b>${esc(st.nearNpc.name)}</b>`, true);
-    } else if (st.near) {
-      const verb = st.near.type === 'fish' ? 'pescar' : st.near.type === 'mail' ? 'ver el contacto' : st.near.type === 'board' ? 'ver el CV' : 'leer';
+    if (st.near) {
+      const verb = { fish: 'pescar', mail: 'ver el contacto', board: 'ver el CV', arcade: 'jugar', bugs: 'jugar', cat: 'acariciar al gato' }[st.near.type] || 'leer';
       setHint(tap ? `Toca <b>${esc(st.near.title)}</b> para ${verb}` : `Pulsa <kbd>E</kbd> para ${verb} · <b>${esc(st.near.title)}</b>`, true);
     } else if (st.nearB) {
       const t = st.nearB.type === 'about' ? 'Sobre mí' : st.nearB.title;
@@ -210,7 +213,7 @@
   /* ---------------- actualización ---------------- */
   function update(dt) {
     st.t += dt;
-    updateNpcs(dt); updateBirds(dt);
+    updateBirds(dt); updateDucks(dt);
     st.night += clamp(st.nightT - st.night, -dt * 0.7, dt * 0.7);
     document.body.classList.toggle('day', st.night < 0.5);
     if (st.mode === 'play') {
@@ -291,8 +294,52 @@
     return { x, y: Math.min(y, ty - 1), ty, v: 55 + Math.random() * 25 };
   }
 
-  /* ---------------- personas: sprites de píxeles (7×16) con medios bloques ---------------- */
-  // Cada celda muestra 2 píxeles: '▀' con color de letra = píxel de arriba y relleno = píxel de abajo.
+  /* ---------------- personaje en ASCII (7×8 celdas) ---------------- */
+  // Cada fila: [caracteres, claves de color]. H pelo · S piel · E ojos · M boca · C chaqueta · a manga
+  // W camiseta · K mochila · B cinturón · P pantalón · F zapatos
+  const A_TOP = {
+    down: [[' ,###, ', ' HHHHH '], [' (o o) ', ' SE ES '], ['  \\_/  ', '  SMS  '], [' /[#]\\ ', ' aCWCa '], ['o |#| o', 'S CWC S'], ['  [=]  ', '  BBB  ']],
+    up: [[' ,###, ', ' HHHHH '], [' (###) ', ' HHHHH '], ['  |_|  ', '  SSS  '], [' /[#]\\ ', ' aKKKa '], ['o |#| o', 'S KKK S'], ['  [=]  ', '  BBB  ']],
+    right: [['  ,##, ', '  HHHH '], ['  (#o> ', '  HHES '], ['   \\_) ', '   SSS '], [' [|#\\  ', ' KCCa  '], [' [|#|o ', ' KCWCS '], ['  [=]  ', '  BBB  ']]
+  };
+  const A_LEGS = {
+    down: [[['  | |  ', '  P P  '], [' _| |_ ', ' FP PF ']], [['  / \\  ', '  P P  '], [' _/ \\_ ', ' FP PF ']], [['  | \\  ', '  P P  '], [' _|  \\_', ' FP  PF']]],
+    right: [[['  | |  ', '  P P  '], ['  |_|_ ', '  PFPF ']], [['  / \\  ', '  P P  '], [' /_  \\_', ' PF  PF']], [['  |\\   ', '  PP   '], ['  |_\\_ ', '  PFPF ']]]
+  };
+  const SWAP = { '(': ')', ')': '(', '[': ']', ']': '[', '/': '\\', '\\': '/', '<': '>', '>': '<' };
+  const mirrorA = ([c, k]) => [c.split('').reverse().map((ch) => SWAP[ch] || ch).join(''), k.split('').reverse().join('')];
+  const ASPR = {};
+  ['down', 'up', 'right', 'left'].forEach((d) => {
+    const base = d === 'left' ? 'right' : d;
+    ASPR[d] = [0, 1, 2].map((f) => {
+      const rows = A_TOP[base].concat(A_LEGS[base === 'up' ? 'down' : base][f]);
+      return d === 'left' ? rows.map(mirrorA) : rows;
+    });
+  });
+  const A_LANTERN = { down: [6, 5], up: [6, 5], right: [5, 5], left: [1, 5] };
+  const A_PAL = {
+    H: [0.95, 0.6, 0.32], S: [1, 0.8, 0.64], E: [1, 1, 1], M: [0.95, 0.45, 0.4], C: [1, 0.52, 0.26], a: [0.9, 0.42, 0.2],
+    W: [1, 0.96, 0.86], K: [0.72, 0.5, 0.3], B: [0.6, 0.45, 0.3], P: [0.42, 0.56, 0.95], F: [0.55, 0.4, 0.3]
+  };
+  function drawPlayerAscii(put, glow) {
+    const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
+    const rows = ASPR[st.dir][frame], baseY = st.y + 0.6;
+    rows.forEach(([chars, keys], j) => {
+      for (let i = 0; i < 7; i++) {
+        const ch = chars[i]; if (ch === ' ') continue;
+        const c = A_PAL[keys[i]] || A_PAL.C;
+        put(st.x - 3 + i, st.y - 7 + j, ch, c[0], c[1], c[2], baseY, 1);
+      }
+    });
+    const [lc, lr] = A_LANTERN[st.dir];
+    put(st.x - 3 + lc, st.y - 7 + lr, '¤', 1, 0.82, 0.4, baseY, glow ? 2 : 1);
+  }
+  function lanternPos() {
+    const [lc, lr] = A_LANTERN[st.dir];
+    return { x: st.x - 3 + lc, y: st.y - 7 + lr };
+  }
+
+  /* ---------------- personaje en pixel art (14×32 subpíxeles) ---------------- */
   const HEADS = {
     down: ['..hHh..', '.hHHHh.', '.hSSSh.', '.SESES.', '..sSs..'],
     up: ['..hHh..', '.hHHHh.', '.hHHHh.', '.hhHhh.', '..sSs..'],
@@ -315,109 +362,95 @@
       ['..PPP..', '..PPP..', '..PP...', '...P...', '..pp...', '..FFF..']
     ]
   };
-  const mirror = (rows) => rows.map((r) => r.split('').reverse().join(''));
   const SPR = {};
   ['down', 'up', 'right', 'left'].forEach((d) => {
     const base = d === 'left' ? 'right' : d;
     SPR[d] = [0, 1, 2].map((f) => {
-      const legs = LEGS6[base === 'up' ? 'down' : base][f];
-      const rows = HEADS[base].concat(BODIES[base], legs);
-      return d === 'left' ? mirror(rows) : rows;
+      const rows = HEADS[base].concat(BODIES[base], LEGS6[base === 'up' ? 'down' : base][f]);
+      return d === 'left' ? rows.map((r) => r.split('').reverse().join('')) : rows;
     });
   });
-  const LANTERN = { down: [6, 10], up: [6, 10], right: [5, 10], left: [1, 10] };
-  const hexf = (h) => E.rgbf(h);
-  function makePal(o) {
-    const P0 = {
-      H: '#6b3e22', h: '#3e2214', S: '#f2c29c', s: '#c48a64', E: '#1c1620', C: '#e0703a', c: '#a84a26', a: '#c85c30',
-      W: '#f4ead6', K: '#7c5634', B: '#3a2a1c', P: '#34477a', p: '#24315a', F: '#2b1d16', m: '#3a3a40', L: '#ffd27a'
-    };
-    const out = {};
-    Object.keys(P0).forEach((k) => (out[k] = hexf((o && o[k]) || P0[k])));
-    return out;
+  const PX_PAL = {};
+  Object.entries({
+    H: '#7a4628', h: '#4a2816', S: '#f6c8a2', s: '#cf946c', E: '#1c1620', C: '#ec7a40', c: '#b0502a', a: '#d2642f',
+    W: '#f8eedc', K: '#8a6038', B: '#3a2a1c', P: '#3a52a0', p: '#28397a', F: '#2b1d16', m: '#4a4a52', L: '#ffd27a', O: '#120c10'
+  }).forEach(([k, v]) => (PX_PAL[k] = E.rgbf(v)));
+  const PX_LANTERN = { down: [6, 10], up: [6, 10], right: [5, 10], left: [1, 10] };
+  // Cada píxel del sprite = 2×2 subpíxeles; se añade un contorno oscuro para que se lea bien.
+  function drawPlayerPixel(put, glow) {
+    const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
+    const rows = SPR[st.dir][frame].slice();
+    const [lc, lr] = PX_LANTERN[st.dir];
+    const set = (r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
+    set(lr, lc, 'm'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L'); set(lr + 3, lc, 'm');
+    const sx0 = (st.x - 3) * 2, sy0 = (st.y - 7) * 4, baseY = st.y + 0.6;
+    const at = (r, c) => (r >= 0 && r < 16 && c >= 0 && c < 7 ? rows[r][c] : '.');
+    for (let r = -1; r <= 16; r++)
+      for (let c = -1; c <= 7; c++) {
+        let k = at(r, c);
+        if (k === '.') {
+          if (at(r - 1, c) !== '.' || at(r + 1, c) !== '.' || at(r, c - 1) !== '.' || at(r, c + 1) !== '.') k = 'O'; else continue;
+        }
+        const col = PX_PAL[k], mode = k === 'L' && glow ? 2 : k === 'O' ? 0 : 1;
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+          // pequeño sombreado: la mitad derecha de cada píxel un poco más oscura en la ropa
+          const sh = dx === 1 && (k === 'C' || k === 'P' || k === 'H') ? 0.9 : 1;
+          put.px(sx0 + c * 2 + dx, sy0 + r * 2 + dy, col[0] * sh, col[1] * sh, col[2] * sh, baseY, mode);
+        }
+      }
   }
-  const PLAYER_PAL = makePal();
+  function drawPlayer(put) {
+    const glow = st.night > 0.4;
+    if (st.pixel) drawPlayerPixel(put, glow); else drawPlayerAscii(put, glow);
+  }
 
-  /* ---------------- vecinos: pasean por caminos y plaza, y se puede hablar con ellos ---------------- */
-  function bfsFrom(sx, sy, goal, limit) {
-    const prev = new Map(), s0 = idx(sx, sy), q = [s0];
-    prev.set(s0, -1);
-    for (let h = 0; h < q.length && h < (limit || 1e9); h++) {
-      const k = q[h], x = k % W, y = (k / W) | 0;
-      if (k !== s0 && goal(x, y)) {
-        const out = []; let c = k;
-        while (c !== s0) { out.push([c % W, (c / W) | 0]); c = prev.get(c); }
-        return out.reverse();
+  /* ---------------- gato del banco y patos del lago ---------------- */
+  const CAT = [['/\\_/\\ ', 'ooooo '], ['(o.o) ', 'oeoeo '], ['(___)~', 'ooooot']];
+  const CAT_PAL = { o: [1, 0.62, 0.25], e: [0.35, 1, 0.45], t: [1, 0.62, 0.25] };
+  function drawCat(put, t) {
+    const c = world.cat; if (!c) return;
+    const blink = (t % 4) < 0.15;
+    CAT.forEach(([chars, keys], j) => {
+      for (let i = 0; i < 6; i++) {
+        let ch = chars[i]; if (ch === ' ') continue;
+        if (keys[i] === 'e' && blink) ch = '-';
+        if (keys[i] === 't') ch = Math.sin(t * 2) > 0 ? '~' : 'ʃ';
+        const col = CAT_PAL[keys[i]];
+        put(c.x - 1 + i, c.y - 2 + j, ch, col[0], col[1], col[2], c.y + 1.6, keys[i] === 'e' && st.night > 0.5 ? 2 : 1);
       }
-      for (const [dx, dy] of DIR8) {
-        const nx = x + dx, ny = y + dy;
-        if (!canWalk(nx, ny) || (dx && dy && (!canWalk(x + dx, y) || !canWalk(x, y + dy)))) continue;
-        const nk = idx(nx, ny);
-        if (prev.has(nk)) continue;
-        prev.set(nk, k); q.push(nk);
-      }
-    }
-    return null;
+    });
   }
-  const strollCells = [];
-  for (let k = 0; k < W * H; k += 3) { const t = world.T[k]; if ((t === 4 || t === 5) && world.walk[k] && world.reach[k]) strollCells.push(k); }
-  const firstName = (P.name || '').split(' ')[0] || 'quien vive aquí';
-  const LINES = [
-    () => { const p = PROJ[Math.floor(Math.random() * PROJ.length)]; return p ? `¿Has entrado ya en «${p.title}»? Dicen que está muy bien hecho.` : '¡Buenas!'; },
-    () => 'Si tienes prisa, pulsa Q: te lo enseña todo en una sola página.',
-    () => 'De noche las ventanas brillan que da gusto. Prueba a pulsar N.',
-    () => 'Hay ocho bytes escondidos por el pueblo. Yo solo he encontrado uno…',
-    () => 'En el muelle pican bugs. Literalmente.',
-    () => `La casa grande es de ${firstName}. Siempre está programando algo.`,
-    () => 'Todo este pueblo está hecho solo con caracteres. Ni una imagen. ¿A que no lo parece?',
-    () => 'El tablón de la plaza tiene el CV, por si vienes de recursos humanos 😉',
-    () => 'Cuando llueve, el agua del lago hace ondas. Me paso horas mirándolas.',
-    () => 'Cada edificio es un proyecto. Entra por la puerta y te lo cuenta todo.'
-  ];
-  const VILLAGERS = [
-    { name: 'Marta', pal: { C: '#4f9a5a', c: '#356e3e', a: '#45864f', K: '#4f9a5a', H: '#e0c070', h: '#a88a40', P: '#5a4a3a', p: '#3e3328' } },
-    { name: 'Iker', pal: { C: '#6a5acd', c: '#4a3e96', a: '#5d4fba', K: '#6a5acd', H: '#221c1c', h: '#0e0c0c', P: '#3a3a3a', p: '#262626', W: '#6a5acd' } },
-    { name: 'Rosa', pal: { C: '#b07aa8', c: '#80557a', a: '#a06c98', K: '#b07aa8', H: '#e8e8ea', h: '#b0b0b4', P: '#4a3a5a', p: '#33283f', S: '#e8b898' } },
-    { name: 'Leo', pal: { C: '#d8b040', c: '#a07e26', a: '#c49e38', K: '#d8b040', H: '#a0502a', h: '#6a3018', P: '#2a5a6a', p: '#1d4250', S: '#c8906a' } }
-  ];
-  const npcs = VILLAGERS.map((v, i) => {
-    const k = strollCells[Math.floor(((i + 1) / (VILLAGERS.length + 1)) * strollCells.length)] || idx(world.spawn.x, world.spawn.y);
-    return { name: v.name, pal: makePal(v.pal), x: k % W, y: (k / W) | 0, dir: 'down', step: 0, moving: 0, cool: 0, wait: 1 + i, path: [], say: '', sayT: 0, line: i * 3 };
-  });
-  function updateNpcs(dt) {
-    for (const n of npcs) {
-      n.moving = Math.max(0, n.moving - dt);
-      n.sayT = Math.max(0, n.sayT - dt);
-      if (n.wait > 0) { n.wait -= dt; continue; }
-      if (!n.path.length) {
-        const target = strollCells[Math.floor(Math.random() * strollCells.length)];
-        const tx = target % W, ty = (target / W) | 0;
-        if (Math.abs(tx - n.x) + Math.abs(ty - n.y) * 2 > 160) { n.wait = 0.5; continue; }
-        n.path = bfsFrom(n.x, n.y, (x, y) => x === tx && y === ty, 60000) || [];
-        n.wait = n.path.length ? 0 : 1;
-        continue;
-      }
-      n.cool -= dt;
-      if (n.cool > 0) continue;
-      const [nx, ny] = n.path[0];
-      if (st.mode !== 'intro' && Math.abs(nx - st.x) < 6 && Math.abs(ny - st.y) < 2) { n.cool = 0.3; continue; }
-      n.path.shift();
-      const dx = nx - n.x, dy = ny - n.y;
-      if (!canWalk(nx, ny)) { n.path.length = 0; continue; }
-      n.dir = dx > 0 ? 'right' : dx < 0 ? 'left' : dy < 0 ? 'up' : 'down';
-      n.x = nx; n.y = ny; n.step++; n.moving = 0.25;
-      n.cool = dy ? 0.17 : 0.1;
-      if (!n.path.length) n.wait = 2 + Math.random() * 5;
+  const ducks = [];
+  (function () {
+    const rng = E.mulberry32(world.seed + 21), T = world.T;
+    const water = (x, y) => x >= 0 && y >= 0 && x < W && y < H && T[idx(x, y)] === 2;
+    const open = (x, y) => { for (let j = -2; j <= 2; j++) for (let i = -5; i <= 5; i++) if (!water(x + i, y + j)) return false; return true; };
+    for (let tries = 0; tries < 30000 && ducks.length < 4; tries++) {
+      const x = Math.floor(rng() * W), y = Math.floor(rng() * H);
+      if (!open(x, y) || ducks.some((d) => Math.abs(d.x - x) < 6 && Math.abs(d.y - y) < 3)) continue;
+      ducks.push({ x, y, vx: (rng() < 0.5 ? -1 : 1) * (1.2 + rng()), vy: 0, open, t: rng() * 5 });
     }
-    if (st.mode === 'play') {
-      const nn = npcs.find((n) => Math.abs(n.x - st.x) <= 8 && Math.abs(n.y - st.y) <= 3) || null;
-      if (nn !== st.nearNpc) { st.nearNpc = nn; st.hint = ''; updateHint(); }
+  })();
+  function updateDucks(dt) {
+    for (const d of ducks) {
+      d.t -= dt;
+      if (d.t < 0) { d.t = 2 + Math.random() * 4; d.vy = (Math.random() - 0.5) * 0.8; if (Math.random() < 0.25) d.vx = -d.vx; }
+      const nx = d.x + d.vx * dt, ny = d.y + d.vy * dt;
+      if (d.open(Math.round(nx + Math.sign(d.vx) * 2), Math.round(ny))) { d.x = nx; d.y = ny; } else { d.vx = -d.vx; d.vy = -d.vy; }
     }
   }
-  function talk(n) {
-    n.say = LINES[n.line++ % LINES.length]();
-    n.sayT = 5.5; n.wait = Math.max(n.wait, 5.5);
-    n.dir = st.x > n.x + 2 ? 'right' : st.x < n.x - 2 ? 'left' : st.y < n.y ? 'up' : 'down';
+  function drawDucks(put, t) {
+    for (const d of ducks) {
+      const x = Math.round(d.x), y = Math.round(d.y), right = d.vx > 0;
+      const bob = Math.sin(t * 3 + d.x) > 0.7 ? 1 : 0;
+      const top = right ? '  o>' : '<o  ', bot = right ? '\\__)' : '(__/';
+      for (let i = 0; i < 4; i++) {
+        const tc = top[i];
+        if (tc !== ' ') put(x - 2 + i, y - 1 + bob * 0, tc, tc === 'o' ? 0.25 : 1, tc === 'o' ? 0.7 : 0.6, tc === 'o' ? 0.35 : 0.15, 1e9, 1);
+        put(x - 2 + i, y, bot[i], 0.96, 0.93, 0.85, 1e9, 1);
+      }
+      put(right ? x - 3 : x + 2, y, Math.sin(t * 4 + d.y) > 0 ? '~' : '-', 0.6, 0.8, 1, 1e9, 1);
+    }
   }
 
   /* ---------------- fauna de día: pájaros y mariposas ---------------- */
@@ -451,41 +484,6 @@
     }
   }
 
-  // x,y = celda de los pies (centro). La figura ocupa x-3..x+3, y-7..y.
-  function drawPerson(put, x, y, dir, frame, pal, lantern, glow) {
-    const rows = SPR[dir][frame].slice();
-    if (lantern) {
-      const [lc, lr] = LANTERN[dir];
-      const set = (r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
-      set(lr, lc, 'm'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L'); set(lr + 3, lc, 'm');
-    }
-    const baseY = y + 0.6;
-    for (let cr = 0; cr < 8; cr++) {
-      const top = rows[cr * 2], bot = rows[cr * 2 + 1];
-      for (let c = 0; c < 7; c++) {
-        const a = top[c], b = bot[c];
-        if (a === '.' && b === '.') continue;
-        const isL = a === 'L' || b === 'L';
-        const mode = isL && glow ? 2 : 1;
-        const wx = x - 3 + c, wy = y - 7 + cr;
-        if (a !== '.' && b !== '.') { const ca = pal[a], cb = pal[b]; put(wx, wy, '▀', ca[0], ca[1], ca[2], baseY, mode, cb); }
-        else if (a !== '.') { const ca = pal[a]; put(wx, wy, '▀', ca[0], ca[1], ca[2], baseY, mode); }
-        else { const cb = pal[b]; put(wx, wy, '▄', cb[0], cb[1], cb[2], baseY, mode); }
-      }
-    }
-    // sombra de contacto bajo los pies
-    for (let i = -2; i <= 2; i++) put(x + i, y + 1, '▀', 0.02, 0.03, 0.02, baseY + 0.5, 0);
-  }
-  function lanternPos() {
-    const [lc] = LANTERN[st.dir];
-    return { x: st.x - 3 + lc, y: st.y - 1 };
-  }
-  function drawPlayer(put) {
-    const walking = st.moving > 0;
-    const frame = walking ? 1 + (Math.floor(st.step / 3) % 2) : 0;
-    drawPerson(put, st.x, st.y, st.dir, frame, PLAYER_PAL, true, st.night > 0.4);
-  }
-
   /* ---------------- render ---------------- */
   const lightsFrame = [];
   function render() {
@@ -504,10 +502,6 @@
     if (st.mode !== 'intro' && night > 0.02) {
       const lp = lanternPos();
       lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 32, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
-    }
-    if (night > 0.3) for (const n of npcs) {
-      const [lc] = LANTERN[n.dir];
-      lightsFrame.push({ x: n.x - 3 + lc + 0.5, y: n.y - 0.5, r: 22, c: [1, 0.72, 0.4], i: 0.8 * night });
     }
     if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
@@ -544,9 +538,11 @@
           put(Math.round(l.x + Math.cos(a) * 3), Math.round(l.y + Math.sin(a * 1.3) * 1.5), '.', 1, 0.95, 0.8, undefined, 2);
         }
       }
-      const spr = npcs.map((n) => ({ y: n.y, fn: () => drawPerson(put, n.x, n.y, n.dir, n.moving > 0 ? 1 + (Math.floor(n.step / 3) % 2) : 0, n.pal, night > 0.4, night > 0.4) }));
-      if (st.mode !== 'intro') spr.push({ y: st.y + 0.1, fn: () => drawPlayer(put) });
-      spr.sort((a, b) => a.y - b.y).forEach((s) => s.fn());
+      drawDucks(put, t);
+      const catFirst = world.cat && world.cat.y < st.y;
+      if (catFirst) drawCat(put, t);
+      if (st.mode !== 'intro') drawPlayer(put);
+      if (!catFirst) drawCat(put, t);
       if (night < 0.6) {
         for (const f of butterflies) {
           if (f.hx < vx0 || f.hx > vx1 || f.hy < vy0 || f.hy > vy1) continue;
@@ -574,7 +570,7 @@
         put(Math.floor(d.x), Math.floor(d.y), '/', 0.5, 0.6, 0.8, undefined, 1);
         put(Math.floor(d.x) + 1, Math.floor(d.y) - 1, '/', 0.35, 0.42, 0.6, undefined, 1);
       }
-    }, { ambient: amb, night });
+    }, { ambient: amb, night, pixel: st.pixel });
     drawOverlay(view);
   }
 
@@ -613,35 +609,24 @@
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
       ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.8) * CH - oy);
-      for (const n of npcs) {
-        if (n.sayT <= 0 && st.nearNpc !== n) continue;
-        const x = (n.x + 0.5) * CW - ox, y0 = (n.y - 8.2) * CH - oy;
-        if (n.sayT <= 0) {
-          ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`; ctx.fillStyle = 'rgba(255,240,200,0.85)';
-          ctx.fillText(n.name, x, y0 - fs * 0.3); continue;
-        }
-        ctx.font = `600 ${Math.round(fs * 0.9)}px ${E.FONT}`;
-        const words = n.say.split(' '), lines = []; let cur = '';
-        words.forEach((w) => { if ((cur + ' ' + w).trim().length > 30) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); });
-        if (cur) lines.push(cur);
-        const lh = fs * 1.2, tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + fs * 1.4, th = lines.length * lh + fs * 1.6;
-        const bx = clamp(x - tw / 2, 8, canvas.width - tw - 8), by = y0 - th - fs * 0.6;
-        ctx.globalAlpha = Math.min(1, n.sayT * 2);
-        ctx.fillStyle = 'rgba(250,244,228,0.96)'; ctx.strokeStyle = '#2a2a2a'; ctx.lineWidth = Math.max(1, dpr * 1.5);
-        ctx.beginPath(); ctx.rect(bx, by, tw, th); ctx.fill(); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(x - fs * 0.5, by + th); ctx.lineTo(x, by + th + fs * 0.7); ctx.lineTo(x + fs * 0.4, by + th); ctx.fill();
-        ctx.fillStyle = '#7a4a1a'; ctx.textAlign = 'left';
-        ctx.font = `700 ${Math.round(fs * 0.8)}px ${E.FONT}`; ctx.fillText(n.name.toUpperCase(), bx + fs * 0.7, by + fs * 0.75);
-        ctx.font = `600 ${Math.round(fs * 0.9)}px ${E.FONT}`; ctx.fillStyle = '#1e1e22';
-        lines.forEach((l, i) => ctx.fillText(l, bx + fs * 0.7, by + fs * 1.65 + i * lh));
-        ctx.textAlign = 'center'; ctx.globalAlpha = 1;
+      // etiquetas de los objetos interactivos: siempre se sabe qué es cada cosa
+      ctx.font = `700 ${Math.round(fs * 0.78)}px ${E.FONT}`;
+      for (const o of world.objects) {
+        if (o === st.near) continue;
+        const [cx, cy] = o.cells[0];
+        if (!vis(cx, cy)) continue;
+        const text = OBJ_TAG[o.type] || o.title;
+        const tw = ctx.measureText(text).width, x = (cx + 0.5) * CW - ox, y = (cy - (OBJ_H[o.type] || 7)) * CH - oy;
+        ctx.fillStyle = 'rgba(4,7,10,0.62)';
+        ctx.fillRect(x - tw / 2 - fs * 0.35, y - fs * 0.6, tw + fs * 0.7, fs * 1.2);
+        ctx.fillStyle = 'rgba(230,230,210,0.85)'; ctx.fillText(text, x, y);
       }
       if (st.near) {
         const [cx, cy] = st.near.cells[0];
         const text = st.near.title.toUpperCase();
         ctx.font = `700 ${fs}px ${E.FONT}`;
         const tw = ctx.measureText(text).width;
-        const x = (cx + 0.5) * CW - ox, y = (cy - 8) * CH - oy;
+        const x = (cx + 0.5) * CW - ox, y = (cy - (OBJ_H[st.near.type] || 7) - 1) * CH - oy;
         ctx.fillStyle = 'rgba(24,16,6,0.9)';
         ctx.fillRect(x - tw / 2 - fs * 0.6, y - fs * 0.9, tw + fs * 1.2, fs * 1.8);
         ctx.strokeStyle = '#ffb454'; ctx.strokeRect(x - tw / 2 - fs * 0.6, y - fs * 0.9, tw + fs * 1.2, fs * 1.8);
@@ -693,7 +678,7 @@
     if (k === 'Escape') { if (st.mode === 'panel') closePanel(); else if (st.mode === 'quick') closeQuick(); return; }
     if (st.mode === 'panel') {
       if (st.panelProject >= 0 && (k === 'ArrowRight' || k === 'ArrowLeft')) { openProject((st.panelProject + (k === 'ArrowRight' ? 1 : PROJ.length - 1)) % PROJ.length); e.preventDefault(); }
-      if (st.panel === 'fish' && (k === 'e' || k === 'E' || k === ' ' || k === 'Enter')) { e.preventDefault(); fishAction(); }
+      if (GAMES[st.panel] && GAMES[st.panel].key(k)) e.preventDefault();
       return;
     }
     if (st.mode === 'quick') { if (k === 'q' || k === 'Q') closeQuick(); return; }
@@ -705,6 +690,7 @@
     if (kk === 'm') $('#mapbox').classList.toggle('hidden');
     if (kk === 'r') toggleRain();
     if (kk === 'n') toggleNight();
+    if (kk === 'p') togglePixel();
     if (k === '+' || k === '=') setZoom(zoom * 1.15);
     if (k === '-' || k === '_') setZoom(zoom / 1.15);
   });
@@ -728,12 +714,6 @@
     if (!inb(x, y)) return;
     const o = world.occ[idx(x, y)];
     if (o >= 0) return goToBuilding(world.buildings[o]);
-    for (const n of npcs) if (Math.abs(n.x - x) <= 3 && y >= n.y - 8 && y <= n.y + 1) {
-      if (Math.abs(n.x - st.x) <= 8 && Math.abs(n.y - st.y) <= 3) return talk(n);
-      const p = bfs((a, b) => Math.abs(a - n.x) <= 6 && Math.abs(b - n.y) <= 2);
-      if (p) { st.path = p; st.arrive = { type: 'npc', npc: n, cells: [[n.x, n.y]], r: 0 }; }
-      return;
-    }
     for (const ob of world.objects) if (ob.cells.some(([cx, cy]) => Math.abs(cx - x) <= 6 && cy - y >= -1 && cy - y <= 7)) return goToObject(ob);
     goToCell(x, y);
   });
@@ -754,6 +734,23 @@
     toast(st.nightT > 0.5 ? '☾ Se hace de noche…' : '☀ Amanece', 1400);
   }
   $('#btn-night').onclick = toggleNight;
+  function setPixel(v) {
+    st.pixel = v; store.set('pf_pixel', v);
+    $('#btn-pix').classList.toggle('on', v);
+    $('#btn-pix').textContent = v ? '▦' : 'Aa';
+    resize();
+  }
+  function togglePixel() { setPixel(!st.pixel); toast(st.pixel ? '▦ Modo pixel art' : 'Aa Modo ASCII', 1400); }
+  $('#btn-pix').onclick = togglePixel;
+  const OBJ_TAG = { sign: '? CARTEL', board: '▤ CV', mail: '✉ CONTACTO', fish: '><> PESCA', arcade: '▶ RECREATIVA', bugs: '✱ CAZA BUGS', cat: '^.^ GATO' };
+  const OBJ_H = { sign: 6, board: 8, mail: 6, fish: 3, arcade: 9, bugs: 8, cat: 4 };
+  const CAT_LINES = ['Miau.', 'Purrrr…', 'El gato te ignora con mucha elegancia.', '¡Miau! (te mira como si tu código no compilara)', 'Se estira y vuelve a dormirse.'];
+  let catN = 0;
+  function petCat() {
+    toast('🐾 ' + CAT_LINES[catN++ % CAT_LINES.length], 2200);
+    const c = world.cat;
+    for (let i = 0; i < 6; i++) particles.push({ x: c.x + 2 + (Math.random() - 0.5) * 4, y: c.y - 3, vx: (Math.random() - 0.5) * 3, vy: -3 - Math.random() * 2, life: 1.2, max: 1.2, ch: '♥', c: [1, 0.45, 0.65], mode: 2 });
+  }
 
   /* ---------------- toasts ---------------- */
   let toastT = 0;
@@ -789,13 +786,13 @@
     $('#panel-body').innerHTML = html;
     $('#panel-body').scrollTop = 0;
     $('#panel').classList.remove('hidden');
-    if (kind !== 'fish') $('#toast').classList.remove('show');
+    if (!GAMES[kind]) $('#toast').classList.remove('show');
     st.mode = 'panel'; st.panel = kind || 'generic'; st.keys = []; st.path.length = 0;
   }
   function closePanel() {
     $('#panel').classList.add('hidden');
     st.panelProject = -1; st.panel = null;
-    if (fishing.raf) { cancelAnimationFrame(fishing.raf); fishing.raf = 0; }
+    stopGame();
     if (location.hash.startsWith('#p/')) history.replaceState(null, '', location.pathname + location.search);
     st.mode = 'play';
     if (world.doorMap.get(idx(st.x, st.y))) { for (let i = 0; i < 3; i++) if (canWalk(st.x, st.y + 1)) st.y++; st.dir = 'down'; }
@@ -950,13 +947,15 @@
         <li>Ordenador: flechas o WASD (también en diagonal), <b>Shift</b> para correr, <b>E</b> para interactuar, clic para ir a un sitio, rueda para hacer zoom.</li>
         <li>Móvil: toca cualquier punto del mapa o un edificio y el personaje irá solo.</li>
         <li><b>Q</b> o el botón ⚡ abre la vista rápida con todo en una página.</li>
-        <li><b>M</b> muestra el minimapa · <b>R</b> activa o quita la lluvia · <b>N</b> cambia entre día y noche.</li>
+        <li><b>M</b> muestra el minimapa · <b>R</b> lluvia · <b>N</b> día/noche · <b>P</b> cambia entre ASCII y pixel art.</li>
       </ul>
       <h3>SECRETOS</h3>
-      <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> brillando por el mapa y un muelle donde se pica bastante. Sin prisa 🙂</p>`, 'sign');
+      <p>Hay <b style="color:#5cf2ff">8 bytes ◆</b> brillando por el mapa, un muelle donde se pica bastante, una <b>recreativa</b>, una caseta para <b>cazar bugs</b> y un gato en un banco. Sin prisa 🙂</p>`, 'sign');
   }
   function interactObject(o) {
-    if (o.type === 'npc') return talk(o.npc);
+    if (o.type === 'arcade') return openRunner();
+    if (o.type === 'bugs') return openBugs();
+    if (o.type === 'cat') return petCat();
     if (o.type === 'sign') openWelcome();
     else if (o.type === 'mail') openContact();
     else if (o.type === 'board') openAbout();
@@ -971,91 +970,412 @@
     st.lastDoor = -1; updateNear();
   }
 
-  /* ---------------- pesca ---------------- */
+  /* ---------------- minijuegos (todo en ASCII) ---------------- */
+  // Pantalla de caracteres con color por celda → HTML con <span> agrupados
+  class Scr {
+    constructor(w, h) { this.w = w; this.h = h; this.clear(); }
+    clear() { this.c = new Array(this.w * this.h).fill(' '); this.k = new Array(this.w * this.h).fill(''); }
+    set(x, y, ch, col) {
+      x = Math.round(x); y = Math.round(y);
+      if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+      const i = y * this.w + x; this.c[i] = ch; if (col !== undefined) this.k[i] = col;
+    }
+    text(x, y, s, col, opaque) { for (let i = 0; i < s.length; i++) if (opaque || s[i] !== ' ') this.set(x + i, y, s[i], col); }
+    art(x, y, rows, col) { rows.forEach((r, j) => this.text(x, y + j, r, Array.isArray(col) ? col[j] : col)); }
+    html() {
+      let out = '';
+      for (let y = 0; y < this.h; y++) {
+        let cur = null, buf = '';
+        const flush = () => { if (buf) out += cur ? `<span style="color:${cur}">${esc(buf)}</span>` : esc(buf); buf = ''; };
+        for (let x = 0; x < this.w; x++) {
+          const i = y * this.w + x;
+          if (this.k[i] !== cur) { flush(); cur = this.k[i]; }
+          buf += this.c[i];
+        }
+        flush();
+        if (y < this.h - 1) out += '\n';
+      }
+      return out;
+    }
+  }
+  const GAMES = {};
+  let gameRaf = 0, gameLast = 0;
+  function runGame(name) {
+    stopGame();
+    const g = GAMES[name];
+    gameLast = performance.now();
+    const loop = (now) => {
+      const dt = Math.min(0.05, (now - gameLast) / 1000); gameLast = now;
+      g.tick(dt, now / 1000);
+      gameRaf = requestAnimationFrame(loop);
+    };
+    gameRaf = requestAnimationFrame(loop);
+  }
+  function stopGame() { if (gameRaf) cancelAnimationFrame(gameRaf); gameRaf = 0; }
+  const isNight = () => st.night > 0.5;
+
+  /* ===== 1. PESCA ===== */
   const FISH = [
-    { n: 'Bug común', w: 30, z: 7, art: '  ><>', d: 'Aparece en cualquier código. Casi inofensivo.' },
-    { n: 'Pez Null Pointer', w: 20, z: 6, art: '  ><(((º>', d: 'Si lo miras directamente, deja de existir.' },
-    { n: 'Trucha Asíncrona', w: 15, z: 5, art: '  <º)))><\n     ...ya llegó', d: 'Picó antes de que lanzaras la caña.' },
-    { n: 'Pez Recursivo', w: 12, z: 5, art: ' ><>><>><>><>', d: 'Para pescarlo, primero tienes que pescarlo.' },
-    { n: 'Pato de goma', w: 10, z: 4, art: '    __\n  <(o )___\n   ( ._> /\n    `---´', d: 'Explícale tu código: lo arreglarás tú solo.' },
-    { n: 'Calamar Spaghetti', w: 8, z: 4, art: '   ,--.\n  ( oo )\n  /))((\\\n ~ ~~ ~ ~', d: 'Nadie sabe dónde empieza ni dónde acaba.' },
-    { n: 'Kraken Legacy', w: 5, z: 3, art: '     ___\n   /(o o)\\\n  ( (   ) )\n  /\\/\\ /\\/\\\n  COBOL·1987', d: 'Nadie se atreve a tocarlo. Funciona.' }
+    { n: 'Bug común', w: 26, z: 7, sz: [8, 18], r: 1, art: ['  ><>'], d: 'Aparece en cualquier código. Casi inofensivo.' },
+    { n: 'Bota vieja', w: 14, z: 7, sz: [38, 46], r: 1, art: ['   __', '  |  |', '  |  |__', '  |_____)'], d: 'No es un pez, pero cuenta como commit.' },
+    { n: 'Pez Null Pointer', w: 18, z: 6, sz: [12, 30], r: 2, art: ['  ><(((º>'], d: 'Si lo miras directamente, deja de existir.' },
+    { n: 'Trucha Asíncrona', w: 14, z: 5, sz: [25, 48], r: 2, art: ['  <º)))><', '     ...ya llegó'], d: 'Picó antes de que lanzaras la caña.' },
+    { n: 'Pez Recursivo', w: 10, z: 5, sz: [20, 40], r: 3, art: [' ><>><>><>><>'], d: 'Para pescarlo, primero tienes que pescarlo.' },
+    { n: 'Pato de goma', w: 8, z: 4, sz: [9, 14], r: 3, art: ['    __', '  <(o )___', '   ( ._> /', '    `---´'], d: 'Explícale tu código: lo arreglarás tú solo.' },
+    { n: 'Calamar Spaghetti', w: 6, z: 4, sz: [60, 140], r: 4, art: ['   ,--.', '  ( oo )', '  /))((\\', ' ~ ~~ ~ ~'], d: 'Nadie sabe dónde empieza ni dónde acaba.' },
+    { n: 'Kraken Legacy', w: 4, z: 3, sz: [300, 900], r: 5, art: ['     ___', '   /(o o)\\', '  ( (   ) )', '  /\\/\\ /\\/\\', '  COBOL·1987'], d: 'Nadie se atreve a tocarlo. Funciona.' }
   ];
-  const fishing = { state: 'idle', raf: 0, t0: 0, fish: null, wait: 0, pos: 0 };
+  const fishRec = store.get('pf_fishrec', {});
+  const FS = { state: 'idle', t0: 0, wait: 0, fish: null, pos: 0, res: null, jump: 0, scr: new Scr(48, 16), tipBend: 0 };
   function openFishing() {
     showPanel('Muelle de pesca', `
-      <pre class="fish" id="fish-scene"></pre>
-      <div class="fishbar" id="fish-bar"></div>
-      <div class="fishres" id="fish-res"></div>
-      <div class="links" style="justify-content:center"><button class="btn btn-primary" id="fish-act">🎣 Lanzar caña <span class="lbl">[E]</span></button></div>
-      <h3>COLECCIÓN · ${st.fish.length}/${FISH.length}</h3>
-      <div class="chips" id="fish-col">${FISH.map((f) => `<span class="chip" style="${st.fish.indexOf(f.n) >= 0 ? '' : 'opacity:.3'}">${st.fish.indexOf(f.n) >= 0 ? esc(f.n) : '???'}</span>`).join('')}</div>`, 'fish');
-    fishing.state = 'idle';
+      <div class="game">
+        <pre class="ascii" id="fish-scene"></pre>
+        <div class="fishbar" id="fish-bar">&nbsp;</div>
+        <div class="fishres" id="fish-res"></div>
+        <div class="links" style="justify-content:center"><button class="btn btn-primary" id="fish-act">🎣 Lanzar caña <span class="lbl">[E]</span></button></div>
+        <h3>COLECCIÓN · <span id="fish-n">${st.fish.length}</span>/${FISH.length}</h3>
+        <div class="chips" id="fish-col"></div>
+      </div>`, 'fish');
+    FS.state = 'idle'; FS.res = null;
     $('#fish-act').onclick = fishAction;
-    const loop = () => { drawFish(); fishing.raf = requestAnimationFrame(loop); };
-    fishing.raf = requestAnimationFrame(loop);
+    $('#fish-scene').onclick = fishAction;
+    fishCollection();
+    runGame('fish');
+  }
+  function fishCollection() {
+    $('#fish-col').innerHTML = FISH.map((f) => {
+      const got = st.fish.indexOf(f.n) >= 0;
+      return `<span class="chip" style="${got ? '' : 'opacity:.3'}">${got ? `${esc(f.n)} · ${fishRec[f.n] || '?'} cm ${'★'.repeat(f.r)}` : '???'}</span>`;
+    }).join('');
+    $('#fish-n').textContent = st.fish.length;
   }
   function fishAction() {
     const now = performance.now() / 1000;
-    if (fishing.state === 'idle' || fishing.state === 'done') {
-      fishing.state = 'wait'; fishing.wait = now + 1.2 + Math.random() * 2.5;
-      $('#fish-res').innerHTML = ''; $('#fish-act').innerHTML = '⏳ Esperando…';
-    } else if (fishing.state === 'bite') {
-      const f = fishing.fish, half = f.z / 2;
-      const hit = Math.abs(fishing.pos - 12) <= half;
-      fishing.state = 'done';
-      if (hit) {
-        const isNew = st.fish.indexOf(f.n) < 0;
-        if (isNew) { st.fish.push(f.n); store.set('pf_fish', st.fish); updateStats(); }
-        $('#fish-res').innerHTML = `<div style="color:#a6e22e">¡Has pescado: <b>${esc(f.n)}</b>!${isNew ? ' <span style="color:#ffb454">NUEVO</span>' : ''}</div><pre>${esc(f.art)}</pre><div style="color:#7f948a">${esc(f.d)}</div>`;
-        const col = $('#fish-col'); if (col) col.children[FISH.indexOf(f)].outerHTML = `<span class="chip">${esc(f.n)}</span>`;
-      } else $('#fish-res').innerHTML = '<div style="color:#f2648f">Se ha escapado… ¡prueba otra vez!</div>';
-      $('#fish-act').innerHTML = '🎣 Lanzar otra vez <span class="lbl">[E]</span>';
-    }
-  }
-  function drawFish() {
-    const now = performance.now() / 1000;
-    const scene = $('#fish-scene'), bar = $('#fish-bar');
-    if (!scene) return;
-    if (fishing.state === 'wait' && now > fishing.wait) {
+    if (FS.state === 'idle' || FS.state === 'done') {
+      FS.state = 'cast'; FS.t0 = now; FS.wait = now + 2 + Math.random() * 3;
       let r = Math.random() * FISH.reduce((a, f) => a + f.w, 0);
-      fishing.fish = FISH.find((f) => (r -= f.w) < 0) || FISH[0];
-      fishing.state = 'bite'; fishing.t0 = now;
-      $('#fish-act').innerHTML = '❗ ¡RECOGER! <span class="lbl">[E]</span>';
-    }
-    const cast = fishing.state === 'wait' || fishing.state === 'bite';
-    const bite = fishing.state === 'bite';
-    const wv = (o) => { let s = ''; for (let i = 0; i < 34; i++) { const v = Math.sin(i * 0.7 + now * 2 + o) + Math.sin(i * 0.31 - now * 1.3); s += v > 1.1 ? '≈' : v > 0.2 ? '~' : ' '; } return s; };
-    const lines = [
-      '                 ' + (bite ? '!' : ' ') + '   ',
-      '   o                ',
-      '  /|' + (cast ? '\\__________' : '\\__      ') + '      ',
-      '  / \\' + (cast ? '          `.' : '           ') + '    ',
-      '▀▀▀▀▀█' + '                   ',
-      '     █' + wv(0).slice(0, 26),
-      '     █' + wv(2).slice(0, 26)
-    ];
-    if (cast) {
-      const row = (bite && Math.sin(now * 20) > 0 ? 4 : 3) + 1;
-      const s = lines[row].split('');
-      s[17] = bite ? '◉' : 'o';
-      lines[row] = s.join('');
-    }
-    scene.textContent = lines.join('\n');
-    if (bite) {
-      const f = fishing.fish, speed = 3.2 + (7 - f.z) * 0.9;
-      fishing.pos = ((Math.sin((now - fishing.t0) * speed) + 1) / 2) * 24;
-      const m = Math.round(fishing.pos), half = f.z / 2;
-      let h = '';
-      for (let i = 0; i <= 24; i++) {
-        if (i === m) h += '<span class="m">█</span>';
-        else if (Math.abs(i - 12) <= half) h += '<span class="z">▓</span>';
-        else h += '<span class="o">░</span>';
+      FS.fish = FISH.find((f) => (r -= f.w) < 0) || FISH[0];
+      $('#fish-res').innerHTML = ''; $('#fish-act').innerHTML = '⏳ Esperando a que piquen…';
+    } else if (FS.state === 'bite') {
+      const f = FS.fish, hit = Math.abs(FS.pos - 12) <= f.z / 2;
+      if (hit) {
+        const size = Math.round(f.sz[0] + Math.pow(Math.random(), 1.6) * (f.sz[1] - f.sz[0]));
+        const isNew = st.fish.indexOf(f.n) < 0, rec = !fishRec[f.n] || size > fishRec[f.n];
+        if (isNew) { st.fish.push(f.n); store.set('pf_fish', st.fish); updateStats(); }
+        if (rec) { fishRec[f.n] = size; store.set('pf_fishrec', fishRec); }
+        FS.res = { f, size, isNew, rec };
+        FS.state = 'jump'; FS.jump = now;
+        $('#fish-act').innerHTML = '🐟 ¡Ya es tuyo!';
+      } else {
+        FS.state = 'done'; FS.res = null;
+        $('#fish-res').innerHTML = '<div style="color:#f2648f">Tiraste demasiado pronto… o tarde. ¡Se ha escapado!</div>';
+        $('#fish-act').innerHTML = '🎣 Lanzar otra vez <span class="lbl">[E]</span>';
       }
-      bar.innerHTML = h;
-      if (now - fishing.t0 > 6) { fishing.state = 'done'; $('#fish-res').innerHTML = '<div style="color:#f2648f">Se cansó de esperar…</div>'; $('#fish-act').innerHTML = '🎣 Lanzar otra vez'; }
-    } else bar.innerHTML = '&nbsp;';
+    }
   }
+  function fishResult() {
+    const { f, size, isNew, rec } = FS.res;
+    $('#fish-res').innerHTML = `<div style="color:#a6e22e">¡Has pescado: <b>${esc(f.n)}</b>! <span style="color:#ffd84a">${'★'.repeat(f.r)}${'☆'.repeat(5 - f.r)}</span></div>
+      <pre>${esc(f.art.join('\n'))}</pre>
+      <div><b style="color:#5ccfe6">${size} cm</b>${isNew ? ' · <span style="color:#ffb454">¡NUEVO!</span>' : ''}${rec && !isNew ? ' · <span style="color:#ffb454">¡RÉCORD!</span>' : ''}</div>
+      <div style="color:#7f948a">${esc(f.d)}</div>`;
+    $('#fish-act').innerHTML = '🎣 Lanzar otra vez <span class="lbl">[E]</span>';
+    fishCollection();
+  }
+  GAMES.fish = {
+    key(k) { if (k === 'e' || k === 'E' || k === ' ' || k === 'Enter') { fishAction(); return true; } return false; },
+    tick(dt, now) {
+      const S = FS.scr, night = isNight();
+      S.clear();
+      const W2 = S.w, WATER = 7;
+      if (FS.state === 'cast' && now > FS.wait) { FS.state = 'bite'; FS.t0 = now; $('#fish-act').innerHTML = '❗ ¡RECOGER! <span class="lbl">[E]</span>'; }
+      if (FS.state === 'bite' && now - FS.t0 > 3.2) {
+        FS.state = 'done';
+        $('#fish-res').innerHTML = '<div style="color:#f2648f">Se cansó de esperar y se fue…</div>';
+        $('#fish-act').innerHTML = '🎣 Lanzar otra vez <span class="lbl">[E]</span>';
+      }
+      // cielo
+      if (night) {
+        for (let i = 0; i < 26; i++) { const x = (i * 37) % W2, y = (i * 7) % 5; if (Math.sin(now * 2 + i) > -0.3) S.set(x, y, i % 4 ? '.' : '*', '#cfd8ff'); }
+        S.art(39, 0, [' ,-.', '(  (', " `-'"], '#fff3c0');
+      } else {
+        S.art(38, 0, ['\\ | /', '- O -', '/ | \\'], '#ffd84a');
+        const cx1 = ((now * 1.5) % (W2 + 12)) - 8, cx2 = ((now * 0.9 + 25) % (W2 + 12)) - 8;
+        S.art(cx1, 1, [' .--. ', '(____)'], '#eef4ff'); S.art(cx2, 0, ['  .-.  ', '(___)_)'], '#d8e4f4');
+      }
+      // orilla lejana
+      const shore = night ? '#1f4a2a' : '#3d8a46';
+      for (let x = 0; x < W2; x++) {
+        const h = Math.sin(x * 0.7) + Math.sin(x * 0.23 + 1);
+        S.set(x, 5, h > 0.6 ? '^' : h > -0.2 ? 'A' : '♣', shore);
+        S.set(x, 6, x % 3 ? '"' : ',', night ? '#173820' : '#2f6e38');
+      }
+      // agua animada
+      for (let y = WATER; y < S.h; y++)
+        for (let x = 0; x < W2; x++) {
+          const v = Math.sin(x * 0.45 + now * 2 + y) + Math.sin(x * 0.17 - now * 1.3 + y * 2);
+          const deep = (y - WATER) / (S.h - WATER);
+          const col = night ? (deep < 0.3 ? '#3a5a9a' : '#22345e') : (deep < 0.3 ? '#5aa8e6' : deep < 0.6 ? '#3a7cc0' : '#24558e');
+          S.set(x, y, v > 1.2 ? '≈' : v > 0.3 ? '~' : v > -0.6 ? '-' : ' ', col);
+        }
+      // reflejo del sol / luna
+      for (let y = WATER; y < WATER + 5; y++) if (Math.sin(now * 5 + y * 2) > -0.2) S.text(40 + Math.round(Math.sin(now * 3 + y) * 1.2), y, '==', night ? '#fff3c0' : '#ffe68a');
+      // algas y peces del fondo
+      for (const x of [16, 23, 34, 44]) { const s = Math.sin(now * 1.5 + x) > 0; S.set(x, S.h - 1, s ? ')' : '(', '#3a9a4a'); S.set(x + (s ? 1 : 0), S.h - 2, s ? '(' : ')', '#2f7e3e'); }
+      const ax = ((now * 3) % (W2 + 10)) - 5;
+      S.text(W2 - ax, 14, '<><', night ? '#4a6a9a' : '#2a5a8a');
+      // muelle
+      for (let x = 0; x < 14; x++) S.set(x, 8, '=', '#b07c4c');
+      for (let x = 0; x < 14; x++) S.set(x, 7, x % 4 === 0 ? '╥' : '_', '#8a5a34');
+      for (const x of [1, 6, 11]) for (let y = 9; y < S.h; y++) S.set(x, y, '║', '#6a4426');
+      // pescador (mismo aspecto que el personaje)
+      const C = { H: '#6b3e22', S: '#f2c29c', E: '#1c1620', J: '#e0703a', W: '#f4ead6', P: '#34477a', F: '#2b1d16' };
+      S.text(8, 3, '.~~.', C.H); S.text(8, 4, '(', C.S); S.set(9, 4, '~', C.H); S.set(10, 4, 'o', C.E); S.set(11, 4, '>', C.S);
+      S.text(7, 5, '/[', C.J); S.set(9, 5, '#', C.W); S.text(10, 5, ']', C.J); S.set(11, 5, '\\', C.J); S.set(12, 5, 'o', C.S);
+      S.text(8, 6, '[=]', '#3a2a1c'); S.text(8, 7, '_', C.P);
+      S.text(9, 8, '\\\\', C.P); S.text(10, 9, '\\\\', C.P); S.text(11, 10, '"', C.F); S.set(12, 10, '"', C.F);
+      // caña
+      const cast = FS.state === 'cast' || FS.state === 'bite';
+      const bite = FS.state === 'bite';
+      const bend = bite ? 2 + Math.round(Math.sin(now * 25)) : 0;
+      const rod = [];
+      for (let i = 1; i <= 8; i++) rod.push([12 + i, 5 - Math.round(i * (bite ? 0.35 : 0.55)) + (i > 5 ? Math.round((i - 5) * bend * 0.4) : 0)]);
+      rod.forEach(([x, y], i) => S.set(x, y, i > 5 && bite ? '~' : '/', '#c9a16a'));
+      const [tx, ty] = rod[rod.length - 1];
+      S.set(tx + 1, ty, '.', '#c9a16a');
+      // sedal y corcho
+      const bx = 30, by = bite ? WATER + 2 + (Math.sin(now * 20) > 0 ? 1 : 0) : WATER + (Math.sin(now * 2.2) > 0.5 ? 1 : 0);
+      if (cast) {
+        const steps = bx - tx;
+        for (let i = 1; i < steps; i++) { const p = i / steps; S.set(tx + i, ty + (by - ty) * p * p, '.', '#d8d8d8'); }
+        S.set(bx, by, bite ? '◉' : 'o', '#ff5a4a');
+        if (bite) {
+          S.set(bx, by - 3, '!', '#ffe14a'); S.set(bx + 1, by - 3, '!', '#ffe14a');
+          const rr = ((now - FS.t0) * 6) % 5;
+          S.set(bx - 1 - rr, WATER, '(', '#bfe4ff'); S.set(bx + 1 + rr, WATER, ')', '#bfe4ff');
+        } else {
+          // un pez se acerca al corcho
+          const p = clamp((now - FS.t0) / Math.max(0.1, FS.wait - FS.t0), 0, 1);
+          const fx = W2 - 2 - p * (W2 - 2 - bx - 2);
+          S.text(fx, 12 - Math.round(p * 2), '<><', night ? '#5a7ab0' : '#1e4a7a');
+        }
+      } else if (FS.state === 'idle' || FS.state === 'done') {
+        S.set(tx + 1, ty + 1, '¦', '#d8d8d8'); S.set(tx + 1, ty + 2, 'o', '#ff5a4a');
+      }
+      // salto del pez al pescarlo
+      if (FS.state === 'jump') {
+        const p = (now - FS.jump) / 1.1;
+        const x = bx + (12 - bx) * p, y = WATER - Math.sin(p * Math.PI) * 6;
+        S.text(x - 1, y, FS.res.f.r >= 4 ? '<°)))><' : '<°><', '#ffd84a');
+        for (let i = 0; i < 4; i++) S.set(bx - 2 + i * 1.5, WATER - (p * 6 * (i % 2 ? 1 : 0.6)) % 3, i % 2 ? '*' : "'", '#bfe4ff');
+        if (p >= 1) { FS.state = 'done'; fishResult(); }
+      }
+      $('#fish-scene').innerHTML = S.html();
+      // barra de tensión
+      const bar = $('#fish-bar');
+      if (bite) {
+        const f = FS.fish, speed = 3 + (8 - f.z) * 0.9;
+        FS.pos = ((Math.sin((now - FS.t0) * speed) + 1) / 2) * 24;
+        const m = Math.round(FS.pos), half = f.z / 2;
+        let h = '';
+        for (let i = 0; i <= 24; i++) h += i === m ? '<span class="m">█</span>' : Math.abs(i - 12) <= half ? '<span class="z">▓</span>' : '<span class="o">░</span>';
+        bar.innerHTML = h;
+      } else bar.innerHTML = '&nbsp;';
+    }
+  };
+
+  /* ===== 2. CAZA BUGS (aplasta-topos) ===== */
+  const BUG_ART = {
+    empty: ['         ', '  > _    ', '         '],
+    bug: ['  \\ _ /  ', '  (o.o)  ', '  /|_|\\  '],
+    big: [' \\\\(@@)// ', '  /####\\ ', '  /\\  /\\ '],
+    feat: ['   ___   ', '  [ok!]  ', '   \'‾\'   '],
+    splat: [' * . * . ', ' -SPLAT- ', ' . * . * '],
+    oops: ['  ¡ups!  ', ' FEATURE ', '  rota   ']
+  };
+  const BUG_COL = { empty: '#2f6a3a', bug: '#ff6a5a', big: '#c47aff', feat: '#6aff8a', splat: '#ffd84a', oops: '#ffa040' };
+  const BG = { state: 'ready', score: 0, combo: 0, time: 30, holes: [], next: 0, best: store.get('pf_bugs_best', 0), msg: '' };
+  const KEYMAP = { 7: 0, 8: 1, 9: 2, 4: 3, 5: 4, 6: 5, 1: 6, 2: 7, 3: 8, q: 0, w: 1, e: 2, a: 3, s: 4, d: 5, z: 6, x: 7, c: 8 };
+  function openBugs() {
+    showPanel('Caza bugs', `
+      <div class="game">
+        <pre class="ascii center" id="bug-head"></pre>
+        <div class="bug-grid" id="bug-grid">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `<button class="mon" data-i="${i}"><pre></pre></button>`).join('')}</div>
+        <p class="ghelp">Aplasta los <b style="color:#ff6a5a">bugs</b> (clic, toque o teclas <kbd>7</kbd>…<kbd>3</kbd> / <kbd>Q</kbd>…<kbd>C</kbd>). Los <b style="color:#c47aff">gordos</b> valen 3. ¡No toques las <b style="color:#6aff8a">features</b>!</p>
+        <div class="links" style="justify-content:center"><button class="btn btn-primary" id="bug-go">▶ Empezar <span class="lbl">[Espacio]</span></button></div>
+      </div>`, 'bugs');
+    BG.state = 'ready'; BG.holes = Array.from({ length: 9 }, () => ({ s: 'empty', t: 0 }));
+    $('#bug-go').onclick = bugStart;
+    $('#bug-grid').querySelectorAll('.mon').forEach((b) => (b.onclick = () => bugHit(+b.dataset.i)));
+    runGame('bugs');
+  }
+  function bugStart() {
+    BG.state = 'play'; BG.score = 0; BG.combo = 0; BG.time = 30; BG.next = 0.4; BG.msg = '';
+    BG.holes.forEach((h) => { h.s = 'empty'; h.t = 0; });
+    $('#bug-go').style.visibility = 'hidden';
+  }
+  function bugHit(i) {
+    if (BG.state !== 'play') return;
+    const h = BG.holes[i];
+    if (h.s === 'bug' || h.s === 'big') {
+      BG.combo++;
+      BG.score += (h.s === 'big' ? 3 : 1) + (BG.combo % 5 === 0 ? 2 : 0);
+      BG.msg = BG.combo % 5 === 0 ? `¡Combo x${BG.combo}! +2` : '';
+      h.s = 'splat'; h.t = 0.35;
+    } else if (h.s === 'feat') {
+      BG.score = Math.max(0, BG.score - 3); BG.combo = 0; BG.msg = '¡Era una feature! −3';
+      h.s = 'oops'; h.t = 0.6;
+    }
+  }
+  GAMES.bugs = {
+    key(k) {
+      const kk = k.toLowerCase();
+      if (BG.state !== 'play' && (k === ' ' || k === 'Enter')) { bugStart(); return true; }
+      if (KEYMAP[kk] !== undefined) { bugHit(KEYMAP[kk]); return true; }
+      return false;
+    },
+    tick(dt) {
+      if (BG.state === 'play') {
+        BG.time -= dt;
+        const prog = 1 - BG.time / 30;
+        BG.next -= dt;
+        if (BG.next <= 0) {
+          BG.next = 0.85 - prog * 0.45;
+          const free = BG.holes.map((h, i) => (h.s === 'empty' ? i : -1)).filter((i) => i >= 0);
+          if (free.length) {
+            const h = BG.holes[free[Math.floor(Math.random() * free.length)]], r = Math.random();
+            h.s = r < 0.18 ? 'feat' : r < 0.3 ? 'big' : 'bug';
+            h.t = (h.s === 'big' ? 0.9 : 1.3) - prog * 0.55;
+          }
+        }
+        BG.holes.forEach((h) => {
+          if (h.s === 'empty') return;
+          h.t -= dt;
+          if (h.t <= 0) { if (h.s === 'bug' || h.s === 'big') { BG.combo = 0; BG.msg = 'Se escapó un bug a producción…'; } h.s = 'empty'; }
+        });
+        if (BG.time <= 0) {
+          BG.state = 'over'; BG.time = 0;
+          if (BG.score > BG.best) { BG.best = BG.score; store.set('pf_bugs_best', BG.best); BG.msg = '¡NUEVO RÉCORD!'; }
+          else BG.msg = '';
+          BG.holes.forEach((h) => (h.s = 'empty'));
+          const b = $('#bug-go'); b.style.visibility = 'visible'; b.innerHTML = '↻ Otra vez <span class="lbl">[Espacio]</span>';
+        }
+      }
+      const rank = BG.score >= 40 ? '10x engineer' : BG.score >= 28 ? 'Staff' : BG.score >= 18 ? 'Senior' : BG.score >= 9 ? 'Mid' : 'Junior';
+      const head = new Scr(40, 3);
+      head.text(0, 0, `PUNTOS ${String(BG.score).padStart(3, '0')}`, '#ffd84a');
+      head.text(15, 0, `COMBO x${BG.combo}`, '#c47aff');
+      head.text(28, 0, `RÉCORD ${String(BG.best).padStart(3, '0')}`, '#5ccfe6');
+      const tw = Math.round((BG.time / 30) * 40);
+      head.text(0, 1, '█'.repeat(tw) + '░'.repeat(40 - tw), BG.time < 8 ? '#ff6a5a' : '#3dff7a');
+      const msg = BG.state === 'over' ? `FIN · ${BG.score} puntos · nivel: ${rank} ${BG.msg ? '· ' + BG.msg : ''}` : BG.state === 'ready' ? 'Pulsa Empezar: tienes 30 segundos' : BG.msg;
+      head.text(Math.max(0, 20 - Math.floor(msg.length / 2)), 2, msg.slice(0, 40), '#f4ead6');
+      $('#bug-head').innerHTML = head.html();
+      const mons = $('#bug-grid').children;
+      const blink = Math.floor(performance.now() / 500) % 2;
+      BG.holes.forEach((h, i) => {
+        const art = h.s === 'empty' ? ['         ', blink ? '  > _    ' : '  >      ', '         '] : BUG_ART[h.s];
+        const key = '789456123'[i];
+        const html = `<span style="color:#56606a">.---------.</span>\n` + art.map((r) => `<span style="color:#56606a">|</span><span style="color:${BUG_COL[h.s]}">${esc(r)}</span><span style="color:#56606a">|</span>`).join('\n') + `\n<span style="color:#56606a">'----${key}----'</span>`;
+        const pre = mons[i].firstChild;
+        if (pre.innerHTML !== html) pre.innerHTML = html;
+      });
+    }
+  };
+
+  /* ===== 3. DEPLOY RUNNER ===== */
+  const RN = { state: 'ready', y: 0, vy: 0, obs: [], dist: 0, speed: 18, spawn: 0, best: store.get('pf_run_best', 0), coffee: 0, t: 0, scr: new Scr(56, 13) };
+  function openRunner() {
+    showPanel('Recreativa · Deploy Runner', `
+      <div class="game">
+        <pre class="ascii crt" id="run-scene"></pre>
+        <p class="ghelp">Salta los <b style="color:#ff6a5a">bugs</b> y los <b style="color:#ffa040">merge conflicts</b> con <kbd>Espacio</kbd>, <kbd>↑</kbd> o tocando la pantalla. Los <b style="color:#ffd84a">cafés</b> dan puntos extra.</p>
+      </div>`, 'runner');
+    RN.state = 'ready'; RN.obs = []; RN.dist = 0; RN.y = 0; RN.vy = 0; RN.coffee = 0;
+    $('#run-scene').onclick = runJump;
+    runGame('runner');
+  }
+  function runJump() {
+    if (RN.state !== 'play') { RN.state = 'play'; RN.obs = []; RN.dist = 0; RN.speed = 18; RN.spawn = 1; RN.y = 0; RN.vy = 0; RN.coffee = 0; return; }
+    if (RN.y <= 0.01) RN.vy = 17;
+  }
+  GAMES.runner = {
+    key(k) { if (k === ' ' || k === 'ArrowUp' || k === 'w' || k === 'W' || k === 'e' || k === 'E' || k === 'Enter') { runJump(); return true; } return false; },
+    tick(dt) {
+      const S = RN.scr, G = 10, night = isNight();
+      RN.t += dt;
+      if (RN.state === 'play') {
+        RN.speed = 18 + RN.dist * 0.04;
+        RN.dist += RN.speed * dt * 0.25;
+        RN.vy -= 55 * dt; RN.y = Math.max(0, RN.y + RN.vy * dt); if (RN.y === 0) RN.vy = 0;
+        RN.spawn -= dt;
+        if (RN.spawn <= 0) {
+          const r = Math.random();
+          if (r < 0.5) RN.obs.push({ x: S.w + 1, k: 'bug', w: 4, h: 2 });
+          else if (r < 0.8) RN.obs.push({ x: S.w + 1, k: 'wall', w: 3, h: 3 });
+          else RN.obs.push({ x: S.w + 1, k: 'coffee', w: 4, h: 1, up: 4 });
+          RN.spawn = 0.8 + Math.random() * 1.1 - Math.min(0.4, RN.dist * 0.0015);
+        }
+        RN.obs.forEach((o) => (o.x -= RN.speed * dt));
+        RN.obs = RN.obs.filter((o) => o.x > -6 && !o.got);
+        const py0 = G - 2 - Math.round(RN.y), px0 = 6, px1 = 8;
+        for (const o of RN.obs) {
+          const oy1 = G - (o.up || 0), oy0 = oy1 - o.h + 1;
+          if (o.x <= px1 && o.x + o.w - 1 >= px0 && py0 <= oy1 && py0 + 2 >= oy0) {
+            if (o.k === 'coffee') { o.got = true; RN.coffee++; RN.dist += 10; }
+            else {
+              RN.state = 'over';
+              if (Math.floor(RN.dist) > RN.best) { RN.best = Math.floor(RN.dist); store.set('pf_run_best', RN.best); RN.newBest = true; } else RN.newBest = false;
+            }
+          }
+        }
+      }
+      S.clear();
+      // cielo y fondo con paralaje
+      if (night) for (let i = 0; i < 20; i++) S.set((i * 23 + 7) % S.w, (i * 5) % 4 + 1, '.', '#8090c0');
+      else { const c = S.w - ((RN.dist * 0.6) % (S.w + 10)); S.art(c, 1, [' .--. ', '(____)'], '#c8d8ec'); }
+      const sky = '   _|‾|_      |‾‾|   __|‾‾‾|_    |‾|     _|‾|__   |‾‾‾|  ';
+      const off = Math.floor(RN.dist * 1.2);
+      for (let x = 0; x < S.w; x++) {
+        const ch = sky[(x + off) % sky.length];
+        if (ch !== ' ') S.set(x, 5 + (ch === '_' ? 1 : 0), ch, night ? '#2a3a6a' : '#6a8ab0');
+        if (ch === '|' && (x + off) % 3 === 0) S.set(x, 7, ':', night ? '#ffd27a' : '#8aa0c0');
+      }
+      for (let x = 0; x < S.w; x++) S.set(x, 8, (x + off) % 9 === 0 ? '|' : ' ', night ? '#1e2a4a' : '#5a7aa0');
+      // suelo
+      const goff = Math.floor(RN.dist * 4);
+      for (let x = 0; x < S.w; x++) {
+        S.set(x, G + 1, '▀', '#7a6a5a');
+        const h = (x + goff) % 11;
+        S.set(x, G + 2, h === 0 ? '.' : h === 4 ? ',' : h === 7 ? "'" : ' ', '#5a4a3a');
+      }
+      // obstáculos
+      for (const o of RN.obs) {
+        const y1 = G - (o.up || 0);
+        if (o.k === 'bug') S.art(o.x, y1 - 1, [' \\/ ', '(oo)'], ['#ff8a7a', '#ff5a4a']);
+        else if (o.k === 'wall') S.art(o.x, y1 - 2, ['<<<', '===', '>>>'], ['#ffa040', '#ffd27a', '#ffa040']);
+        else S.text(o.x, y1, 'c[_]', '#ffd84a');
+      }
+      // corredor
+      const py = G - 2 - Math.round(RN.y);
+      const run = RN.state === 'play' && RN.y === 0 ? Math.floor(RN.t * 12) % 2 : 0;
+      const legs = RN.y > 0 ? '/ >' : run ? '/ \\' : ' |\\';
+      S.art(6, py, [' o ', '/|\\', legs], ['#f2c29c', '#e0703a', '#34477a']);
+      // marcador
+      S.text(1, 0, 'DEPLOY RUNNER', '#c47aff');
+      S.text(20, 0, `${String(Math.floor(RN.dist)).padStart(4, '0')} m`, '#ffd84a');
+      S.text(30, 0, `☕ ${RN.coffee}`, '#ffd84a');
+      S.text(40, 0, `RÉCORD ${String(RN.best).padStart(4, '0')}`, '#5ccfe6');
+      if (RN.state === 'ready') { S.text(14, 3, '▶ PULSA ESPACIO O TOCA', '#ffffff', true); S.text(17, 4, 'PARA DESPLEGAR', '#8af', true); }
+      if (RN.state === 'over') {
+        S.text(15, 2, '✗ BUILD FAILED ✗', '#ff5a4a', true);
+        S.text(12, 3, `${Math.floor(RN.dist)} m${RN.newBest ? ' · ¡NUEVO RÉCORD!' : ''}`, '#ffd84a', true);
+        S.text(13, 4, 'Espacio / toca: reintentar', '#f4ead6', true);
+      }
+      $('#run-scene').innerHTML = S.html();
+    }
+  };
 
   /* ---------------- vista rápida ---------------- */
   function buildQuick() {
@@ -1190,6 +1510,7 @@
     $('#btn-fast').onclick = openQuick;
     $('#btn-rain').classList.toggle('off', !st.rain);
     $('#btn-night').textContent = st.nightT > 0.5 ? '☾' : '☀';
+    setPixel(st.pixel);
     $('#intro-tag').textContent = (P.tagline ? P.tagline + ' · ' : '') + PROJ.length + ' proyectos';
     $('#intro-help').innerHTML = isMobile
       ? 'Toca el mapa para moverte · cada edificio es un proyecto'
@@ -1201,12 +1522,13 @@
   }
 
   /* ---------------- bucle ---------------- */
-  let last = performance.now(), miniT = 0;
+  let last = performance.now(), miniT = 0, frameN = 0;
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     update(dt);
-    render();
+    frameN++;
+    if (st.mode !== 'panel' || frameN % 4 === 0) render();
     miniT -= dt;
     if (miniT < 0 && !$('#mapbox').classList.contains('hidden')) { miniT = 0.1; drawMini(); }
     requestAnimationFrame(frame);
@@ -1223,5 +1545,5 @@
     if (i >= 0) { startGame(true); openProject(i); }
   }
   requestAnimationFrame(frame);
-  Object.assign(window.__game, { openProject, openAbout, openFishing, openQuick, teleport, npcs });
+  Object.assign(window.__game, { openProject, openAbout, openFishing, openBugs, openRunner, openQuick, teleport, setPixel });
 })();

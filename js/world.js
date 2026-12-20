@@ -819,6 +819,7 @@
       objects.push({ type: 'mail', title: 'Buzón · Contacto', cells: [[x, y]], r: 4 });
     }
 
+    let cat = null;
     /* ---------- 9a. mobiliario de la plaza y detalles de pradera ---------- */
     const plazaFree = (x0, y0, w, h) => {
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = idx(x0 + i, y0 - j); if (T[k] !== 5 || solid[k] || isPath[k]) return false; }
@@ -826,6 +827,7 @@
     };
     [[cx - 18, cy - 9], [cx + 13, cy - 9], [cx - 18, cy + 9], [cx + 3, cy + 12]].forEach(([x, y], i) => {
       if (i < 3 && plazaFree(x, y, 6, 2)) {
+        if (!cat) { cat = { x: x + 1, y: y - 1 }; objects.push({ type: 'cat', title: 'Gato', cells: [[x + 2, y]], r: 4 }); }
         for (let c = 0; c < 6; c++) { solid[idx(x + c, y)] = 1; T[idx(x + c, y)] = 8; }
         stampList.push({ y, fn: () => { for (let c = 0; c < 6; c++) { P(x + c, y - 1, MT.WOOD, 0.8 - c * 0.07, c === 0 || c === 5 ? '╓' : '═', y + 0.5); P(x + c, y, MT.WOOD, 0.45 - c * 0.04, c === 0 || c === 5 ? '║' : c % 2 ? '_' : null, y + 0.5); } } });
       } else if (plazaFree(x, y, 5, 3)) {
@@ -874,6 +876,69 @@
     // hojas caídas bajo los árboles de otoño y piedrecitas en los caminos
     for (let k = 0; k < S; k++) {
       if (T[k] === 4 && mat[k] === MT.DIRT && E.hash2(k, 7, seed) < 0.025) { fch[k] = E.hash2(k, 8, seed) < 0.5 ? 46 : 176; alb[k] = 0.75; }
+    }
+
+    /* ---------- 9a'. minijuegos: máquina recreativa y caseta de caza-bugs ---------- */
+    const nearAnyBuilding = (x, y) => buildings.some((b) => x >= b.x - 4 && x <= b.x + b.w + 4 && y >= b.y - 2 && y <= b.y + b.h + 7);
+    function findSpot(px, py, w, h) {
+      for (let r = 0; r < 40; r++)
+        for (let a = 0; a < 16; a++) {
+          const x0 = Math.round(px + Math.cos((a / 16) * Math.PI * 2) * r * 1.6 - w / 2), y = Math.round(py + Math.sin((a / 16) * Math.PI * 2) * r * 0.7);
+          let ok = true;
+          for (let j = -h; j <= 2 && ok; j++) for (let i = -1; i <= w; i++) {
+            const x = x0 + i, yy = y + j;
+            if (!inb(x, yy)) { ok = false; break; }
+            const k = idx(x, yy);
+            if (j <= 0 && (T[k] !== 0 || solid[k] || isPath[k] || nearAnyBuilding(x, yy))) { ok = false; break; }
+            if (j > 0 && solid[k]) { ok = false; break; }
+          }
+          if (ok) return { x0, y };
+        }
+      return null;
+    }
+    {
+      const s = findSpot(cx - PRX - 13, cy - 1, 7, 8);
+      if (s) {
+        const { x0, y } = s, BODY = E.colorMat('#6a42b8', ' .:;=#'), b0 = y + 0.5;
+        for (let i = 0; i < 7; i++) { solid[idx(x0 + i, y)] = 1; for (let j = 0; j < 8; j++) T[idx(x0 + i, y - j)] = 8; }
+        const art = [' _____ ', '|*~*~*|', '|.---.|', '||>_ ||', "|'---'|", '|=o=o=|', '| ::: |', '|_____|'];
+        stampList.push({
+          y, fn: () => art.forEach((row, j) => {
+            for (let i = 0; i < 7; i++) {
+              const ch = row[i], x = x0 + i, yy = y - 7 + j, side = i === 0 ? 0.75 : i === 6 ? 0.3 : 0.5;
+              if (ch === ' ' && (j === 0 || j === 3)) { if (j === 3) EM(P(x, yy, MT.DARK, 0.1, null, b0), '#40e0ff', 6); continue; }
+              if (j === 1 && i > 0 && i < 6) { EM(P(x, yy, MT.DARK, 0.1, ch, b0), i % 2 ? '#ff5ad0' : '#ffd84a', 5); continue; }
+              if (j === 3 && i > 1 && i < 5) { EM(P(x, yy, MT.DARK, 0.1, ch, b0), '#7af0ff', 6); continue; }
+              if (j === 5 && ch === 'o') { EM(P(x, yy, MT.METAL, 0.3, 'o', b0), i === 2 ? '#ff4040' : '#ffd040', 1); continue; }
+              P(x, yy, j === 0 ? MT.DARK : BODY, j === 0 ? 0.6 : side, ch === ' ' ? null : ch, b0);
+            }
+          })
+        });
+        light(x0 + 3.5, y - 3, 16, '#7a5cff', 0.7, 1);
+        objects.push({ type: 'arcade', title: 'Recreativa · Deploy Runner', cells: [[x0 + 3, y]], r: 5 });
+      }
+    }
+    {
+      const s = findSpot(cx + PRX + 14, cy - 1, 9, 7);
+      if (s) {
+        const { x0, y } = s, b0 = y + 0.5;
+        for (let i = 0; i < 9; i++) { solid[idx(x0 + i, y)] = 1; for (let j = 0; j < 7; j++) T[idx(x0 + i, y - j)] = 8; }
+        const art = ['/^^^^^^^\\', '| BUGS! |', '|-------|', '|>o< >o<|', '|=======|', '|       |', '|_|   |_|'];
+        stampList.push({
+          y, fn: () => art.forEach((row, j) => {
+            for (let i = 0; i < 9; i++) {
+              const ch = row[i], x = x0 + i, yy = y - 6 + j;
+              if (j === 0) { P(x, yy, i % 2 ? MT.PLASTER : MT.FLOWER_R, 0.85 - i * 0.03, ch, b0); continue; }
+              if (j === 1 && ch !== '|' && ch !== ' ') { EM(P(x, yy, MT.DARK, 0.1, ch, b0), '#6aff7a', 5); continue; }
+              if (j === 3 && i > 0 && i < 8 && ch !== ' ') { P(x, yy, ch === 'o' ? MT.DARK : MT.FLOWER_R, 0.8, ch, b0); continue; }
+              if (j === 4) { P(x, yy, MT.WOOD, 0.75 - i * 0.04, ch, b0); continue; }
+              P(x, yy, ch === ' ' ? MT.DARK : MT.WOOD, ch === ' ' ? 0.08 : 0.5 - i * 0.03, ch === ' ' ? null : ch, b0);
+            }
+          })
+        });
+        light(x0 + 4.5, y - 4, 16, '#6aff7a', 0.6, 1);
+        objects.push({ type: 'bugs', title: 'Caseta · Caza bugs', cells: [[x0 + 4, y]], r: 6 });
+      }
     }
 
     /* ---------- 9b. integración: árboles detrás, parterres, vallas y objetos ---------- */
@@ -1135,7 +1200,7 @@
 
     return {
       W, H, cx, cy, mat, alb, fch, dep, emT, emR, emG, emB, solid, walk, occ, T, mini,
-      buildings, objects, lights, emitters, doorMap, spawn, bytes, pier, lamps, reach, seed
+      buildings, objects, lights, emitters, doorMap, spawn, bytes, pier, lamps, reach, seed, cat
     };
   };
 })();

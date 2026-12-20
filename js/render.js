@@ -23,13 +23,34 @@
       this.ambient = [0.62, 0.7, 0.95];
       this.cloudN = E.makeNoise(4242);
       this.fills = [];
+      this.pxList = [];
+      this.pixCv = document.createElement('canvas');
     }
     setCell(cw, ch) {
       this.cw = cw; this.ch = ch;
       this.atlas = new E.Atlas(cw, ch);
       this.rampIdx = E.mats.map((m) => Array.from(m.ramp).map((c) => this.atlas.idx(c)));
       this.codeIdx = new Map();
+      this.covs = [];
       this.cols = 0;
+    }
+    // cobertura de cada glifo en una rejilla 2×4 (para el modo pixel art)
+    cov(i) {
+      let c = this.covs[i];
+      if (c) return c;
+      c = new Float32Array(8);
+      if (i) {
+        const at = this.atlas, cw = this.cw, ch = this.ch;
+        const d = at.g.getImageData(at.sx[i], at.sy[i], cw, ch).data;
+        const sum = new Float32Array(8), cnt = new Float32Array(8);
+        for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+          const s = Math.min(3, Math.floor((y / ch) * 4)) * 2 + (x * 2 >= cw ? 1 : 0);
+          sum[s] += d[(y * cw + x) * 4 + 3]; cnt[s] += 255;
+        }
+        for (let s = 0; s < 8; s++) c[s] = Math.min(1, Math.pow(sum[s] / cnt[s], 0.75) * 2.1);
+      }
+      this.covs[i] = c;
+      return c;
     }
     ci(code) {
       let i = this.codeIdx.get(code);
@@ -49,6 +70,8 @@
       this.bgImg = this.bgCtx.createImageData(cols, rows);
       this.blImg = this.blCtx.createImageData(cols, rows);
       this.glyCv.width = cols * this.cw; this.glyCv.height = rows * this.ch;
+      this.pixCv.width = cols * 2; this.pixCv.height = rows * 4;
+      this.pixCtx = this.pixCv.getContext('2d'); this.pixImg = this.pixCtx.createImageData(cols * 2, rows * 4);
       this.gly = this.glyCv.getContext('2d');
     }
 
@@ -178,14 +201,52 @@
         col[q] = Math.min(255, r * 255); col[q + 1] = Math.min(255, g * 255); col[q + 2] = Math.min(255, b * 255);
         if (mode === 2) { bl[q] = Math.min(255, r * 220); bl[q + 1] = Math.min(255, g * 220); bl[q + 2] = Math.min(255, b * 220); }
       };
+      const pxList = this.pxList; pxList.length = 0;
+      // put.px: subpíxel (2×4 por celda) para sprites de pixel art
+      put.px = (sx, sy, r, g, b, baseY, mode) => pxList.push(sx, sy, r, g, b, baseY, mode);
       put.light = (wx, wy) => { const i = wx - gx0, j = wy - gy0; if (i < 0 || j < 0 || i >= cols || j >= rows) return [0, 0, 0]; const p = j * cols + i; return [LR[p], LG[p], LB[p]]; };
       if (dyn) dyn(put);
 
+      const PW = cols * cw, PH = rows * chh;
+      if (opts && opts.pixel) {
+        // ===== modo pixel art: cada celda → 2×4 subpíxeles según la forma de su carácter =====
+        const px = this.pixImg.data, rw = cols * 2;
+        for (let j = 0; j < rows; j++)
+          for (let i = 0; i < cols; i++) {
+            const p = j * cols + i, q = p * 4, cv = this.cov(CI[p]);
+            const fr = col[q], fg = col[q + 1], fb = col[q + 2];
+            const br = Math.max(bg[q], fr * 0.36), bgg = Math.max(bg[q + 1], fg * 0.36), bb = Math.max(bg[q + 2], fb * 0.36);
+            const wx = gx0 + i, wy = gy0 + j;
+            for (let s = 0; s < 8; s++) {
+              const dx = s & 1, dy = s >> 1, k = cv[s];
+              const tx = (((wx * 2 + dx) * 73856093) ^ ((wy * 4 + dy) * 19349663)) & 15;
+              const tex = 0.94 + tx * 0.008;
+              const o = ((j * 4 + dy) * rw + i * 2 + dx) * 4;
+              px[o] = (br + (fr - br) * k) * tex; px[o + 1] = (bgg + (fg - bgg) * k) * tex; px[o + 2] = (bb + (fb - bb) * k) * tex; px[o + 3] = 255;
+            }
+          }
+        for (let n = 0; n < pxList.length; n += 7) {
+          const sx = pxList[n], sy = pxList[n + 1], i = Math.floor(sx / 2) - gx0, j = Math.floor(sy / 4) - gy0;
+          if (i < 0 || j < 0 || i >= cols || j >= rows) continue;
+          const p = j * cols + i;
+          if (Z[p] > pxList[n + 5]) continue;
+          let r = pxList[n + 2], g = pxList[n + 3], b = pxList[n + 4];
+          const mode = pxList[n + 6];
+          if (mode === 1) { r *= Math.max(0.42, LR[p]); g *= Math.max(0.42, LG[p]); b *= Math.max(0.48, LB[p]); }
+          else if (mode === 2) { const q = p * 4; bl[q] = Math.min(255, r * 230); bl[q + 1] = Math.min(255, g * 230); bl[q + 2] = Math.min(255, b * 230); }
+          const o = ((sy - gy0 * 4) * rw + (sx - gx0 * 2)) * 4;
+          px[o] = Math.min(255, r * 255); px[o + 1] = Math.min(255, g * 255); px[o + 2] = Math.min(255, b * 255);
+        }
+        this.pixCtx.putImageData(this.pixImg, 0, 0);
+        this.blCtx.putImageData(this.blImg, 0, 0);
+        ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(this.pixCv, 0, 0, cols * 2, rows * 4, offX, offY, PW, PH);
+      } else {
       // composición
       this.bgCtx.putImageData(this.bgImg, 0, 0);
       this.colCtx.putImageData(this.colImg, 0, 0);
       this.blCtx.putImageData(this.blImg, 0, 0);
-      const PW = cols * cw, PH = rows * chh;
       ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(this.bgCv, 0, 0, cols, rows, offX, offY, PW, PH);
@@ -208,6 +269,7 @@
       g.imageSmoothingEnabled = false;
       g.drawImage(this.colCv, 0, 0, cols, rows, 0, 0, PW, PH);
       ctx.drawImage(this.glyCv, offX, offY);
+      }
 
       // bloom: halo suave alrededor de luces y emisores
       if ((!opts || opts.bloom !== false) && night > 0.03) {

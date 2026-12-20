@@ -211,3 +211,15 @@ pre.fish { margin: 0; color: #9ad; font-size: 14px; line-height: 1.15; white-spa
 }
 @media (min-width: 761px) { #btn-map { display: none !important; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- minijuegos ---------- */
+.game pre.ascii { margin: 0 auto; background: #040a10; border: 1px solid #1c2a30; padding: 10px 12px; font-size: clamp(9px, 2.45vw, 14px); line-height: 1.12; white-space: pre; overflow: hidden; color: #8ab; cursor: pointer; display: block; width: max-content; max-width: 100%; }
+.game pre.ascii.center { text-align: left; cursor: default; background: transparent; border: 0; padding: 4px 0; }
+.game pre.crt { background: radial-gradient(ellipse at center, #0b1420 0%, #03060a 100%); box-shadow: inset 0 0 30px rgba(120, 90, 255, .15); }
+.game .ghelp { color: #8a9a92; font-size: 12px; text-align: center; margin: 10px 0 0; }
+.bug-grid { display: grid; grid-template-columns: repeat(3, max-content); gap: 6px; justify-content: center; margin: 8px 0; }
+.bug-grid .mon { background: #050b0e; border: 1px solid #1c2a30; padding: 4px 6px; cursor: pointer; font: inherit; color: inherit; }
+.bug-grid .mon:hover { border-color: #3dff7a; }
+.bug-grid .mon:active { transform: scale(.96); }
+.bug-grid pre { margin: 0; font-size: clamp(9px, 2.6vw, 13px); line-height: 1.1; }
+#btn-pix.on { color: #ffb454; border-color: #ffb454; }
