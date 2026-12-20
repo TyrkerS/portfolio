@@ -333,7 +333,7 @@
           solid[k] = 1; T[k] = 8;
           if (d > 0.76) {
             const lam = E.lambert(ddx * 0.8, ddy * 0.6, 0.6);
-            P(x, y, MT.STONE, 0.25 + lam * 0.7, d > 0.92 ? null : 'o', cy + fry);
+            P(x, y, MT.STONE, 0.2 + lam * 0.6, d > 0.9 ? (ddy < 0 ? '▄' : '█') : '▓', cy + fry);
           } else { P(x, y, MT.WATER, 0.5, null); }
         }
       for (let y = cy - 4; y <= cy; y++) for (let x = cx - 1; x <= cx + 1; x++) P(x, y, MT.STONE, 0.35 + (x === cx - 1 ? 0.35 : x === cx ? 0.2 : 0), x === cx ? '|' : null, cy + 1);
@@ -1024,6 +1024,16 @@
         if (inb(x, y + j) && dep[kk] < -1e8 && T[kk] === 0 && E.hash2(x, y + j, seed + 50) < 0.04) { mat[kk] = MT.AUTUMN; alb[kk] = 0.7; fch[kk] = E.hash2(x, y, 3) < 0.5 ? 44 : 39; }
       }
     }
+
+    // escalón de piedra delante de cada puerta
+    buildings.forEach((b) => {
+      const y = b.door.y + 1;
+      for (let i = -4; i <= 4; i++) {
+        const x = b.door.x + i, k = idx(x, y);
+        if (!inb(x, y) || dep[k] > -1e8 || solid[k]) continue;
+        P(x, y, MT.STONE, 0.6 - Math.abs(i) * 0.04, Math.abs(i) === 4 ? '▄' : '▀');
+      }
+    });
 
     /* ---------- 9c. paredes vividas: hiedra, suciedad en la base y sombra de contacto ---------- */
     const WALLM = new Set([MT.PLASTER, MT.BRICK, MT.STONE, MT.METAL, MT.DARK, MT.WOOD]);
