@@ -120,6 +120,25 @@
       }
 
       const mat = w.mat, alb = w.alb, fch = w.fch, dep = w.dep, emT = w.emT, emR = w.emR, emG = w.emG, emB = w.emB;
+      // reflejos: cada luz deja una estela vertical temblorosa sobre el agua que tiene debajo
+      if (night > 0.05) for (const L of lights) {
+        if (L.r < 10) continue;
+        const lx = Math.floor(L.x), len = Math.min(26, L.r * 0.8);
+        const cr = L.c[0] * L.i, cg = L.c[1] * L.i, cb = L.c[2] * L.i;
+        for (let dy = 2; dy < len; dy++) {
+          const y = Math.floor(L.y) + dy, j = y - gy0;
+          if (j < 0 || j >= rows || y < 0 || y >= H) continue;
+          const fall = (1 - dy / len) * 0.75;
+          const wob = Math.sin(t * 3 + y * 1.3) * 1.2 + Math.sin(t * 5.1 + y * 0.7) * 0.6;
+          for (let ddx = -2; ddx <= 2; ddx++) {
+            const x = lx + ddx + Math.round(wob), i = x - gx0;
+            if (i < 0 || i >= cols || x < 0 || x >= W || mat[y * W + x] !== E.MAT.WATER) continue;
+            const f = fall * (1 - Math.abs(ddx) / 3) * (0.6 + 0.4 * Math.sin(t * 7 + y * 2.1 + x));
+            const p = j * cols + i;
+            LR[p] += cr * f; LG[p] += cg * f; LB[p] += cb * f;
+          }
+        }
+      }
       const mats = E.mats, ramps = this.rampIdx;
       const col = this.colImg.data, bg = this.bgImg.data, bl = this.blImg.data;
       const WATER = E.MAT.WATER, TALL = E.MAT.TALL, LEAF = E.MAT.LEAF, PINE = E.MAT.PINE, PINK = E.MAT.PINK, AUT = E.MAT.AUTUMN;
@@ -194,7 +213,7 @@
         const p = j * cols + i;
         if (baseY !== undefined && Z[p] > baseY) return;
         let lr = 1, lg = 1, lb = 1;
-        if (mode === 1) { lr = Math.max(0.35, LR[p]); lg = Math.max(0.35, LG[p]); lb = Math.max(0.4, LB[p]); r *= lr; g *= lg; b *= lb; }
+        if (mode === 1) { lr = Math.min(1.2, Math.max(0.35, LR[p])); lg = Math.min(1.15, Math.max(0.35, LG[p])); lb = Math.min(1.15, Math.max(0.4, LB[p])); r *= lr; g *= lg; b *= lb; }
         if (fill) fills.push(i, j, Math.min(255, fill[0] * lr * 255) | 0, Math.min(255, fill[1] * lg * 255) | 0, Math.min(255, fill[2] * lb * 255) | 0);
         CI[p] = self.atlas.idx(ch);
         const q = p * 4;
@@ -205,6 +224,12 @@
       // put.px: subpíxel (2×4 por celda) para sprites de pixel art
       put.px = (sx, sy, r, g, b, baseY, mode) => pxList.push(sx, sy, r, g, b, baseY, mode);
       put.light = (wx, wy) => { const i = wx - gx0, j = wy - gy0; if (i < 0 || j < 0 || i >= cols || j >= rows) return [0, 0, 0]; const p = j * cols + i; return [LR[p], LG[p], LB[p]]; };
+      put.shade = (wx, wy, f) => {
+        const i = wx - gx0, j = wy - gy0;
+        if (i < 0 || j < 0 || i >= cols || j >= rows) return;
+        const q = (j * cols + i) * 4;
+        col[q] *= f; col[q + 1] *= f; col[q + 2] *= f; bg[q] *= f; bg[q + 1] *= f; bg[q + 2] *= f;
+      };
       if (dyn) dyn(put);
 
       const PW = cols * cw, PH = rows * chh;
@@ -232,7 +257,7 @@
           if (Z[p] > pxList[n + 5]) continue;
           let r = pxList[n + 2], g = pxList[n + 3], b = pxList[n + 4];
           const mode = pxList[n + 6];
-          if (mode === 1) { r *= Math.max(0.42, LR[p]); g *= Math.max(0.42, LG[p]); b *= Math.max(0.48, LB[p]); }
+          if (mode === 1) { r *= Math.min(1.2, Math.max(0.42, LR[p])); g *= Math.min(1.15, Math.max(0.42, LG[p])); b *= Math.min(1.15, Math.max(0.48, LB[p])); }
           else if (mode === 2) { const q = p * 4; bl[q] = Math.min(255, r * 230); bl[q + 1] = Math.min(255, g * 230); bl[q + 2] = Math.min(255, b * 230); }
           const o = ((sy - gy0 * 4) * rw + (sx - gx0 * 2)) * 4;
           px[o] = Math.min(255, r * 255); px[o + 1] = Math.min(255, g * 255); px[o + 2] = Math.min(255, b * 255);
@@ -271,17 +296,35 @@
       ctx.drawImage(this.glyCv, offX, offY);
       }
 
-      // bloom: halo suave alrededor de luces y emisores
+      // bloom: halo suave alrededor de luces y emisores.
+      // El reducido a 1/4 se alinea con la rejilla del MUNDO (no de la pantalla), así el halo
+      // no salta ni parpadea cuando la cámara se desplaza.
       if ((!opts || opts.bloom !== false) && night > 0.03) {
-        const b2 = this.bloom2, bc = b2.getContext('2d');
-        bc.imageSmoothingEnabled = true;
-        bc.clearRect(0, 0, b2.width, b2.height);
-        bc.drawImage(this.bloomCv, 0, 0, cols, rows, 0, 0, b2.width, b2.height);
+        const ox = ((gx0 % 4) + 4) % 4, oy = ((gy0 % 4) + 4) % 4;
+        const bw = Math.ceil((cols + ox) / 4) + 1, bh = Math.ceil((rows + oy) / 4) + 1;
+        const b2 = this.bloom2;
+        if (b2.width !== bw || b2.height !== bh) { b2.width = bw; b2.height = bh; this.b2Img = null; }
+        const bc = b2.getContext('2d');
+        if (!this.b2Img) { this.b2Img = bc.createImageData(bw, bh); this.b2Acc = new Float32Array(bw * bh * 3); }
+        const acc = this.b2Acc, bd = this.b2Img.data;
+        acc.fill(0);
+        for (let j = 0; j < rows; j++) {
+          const brow = ((j + oy) >> 2) * bw;
+          for (let i = 0; i < cols; i++) {
+            const q = (j * cols + i) * 4, a3 = (brow + ((i + ox) >> 2)) * 3;
+            acc[a3] += bl[q]; acc[a3 + 1] += bl[q + 1]; acc[a3 + 2] += bl[q + 2];
+          }
+        }
+        for (let k = 0, n2 = bw * bh; k < n2; k++) {
+          bd[k * 4] = acc[k * 3] / 16; bd[k * 4 + 1] = acc[k * 3 + 1] / 16; bd[k * 4 + 2] = acc[k * 3 + 2] / 16; bd[k * 4 + 3] = 255;
+        }
+        bc.putImageData(this.b2Img, 0, 0);
+        ctx.imageSmoothingEnabled = true;
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = 0.5 * night;
         ctx.drawImage(this.bloomCv, 0, 0, cols, rows, offX, offY, PW, PH);
-        ctx.globalAlpha = 0.7 * night;
-        ctx.drawImage(b2, 0, 0, b2.width, b2.height, offX, offY, b2.width * 4 * cw, b2.height * 4 * chh);
+        ctx.globalAlpha = 0.75 * night;
+        ctx.drawImage(b2, 0, 0, bw, bh, offX - ox * cw, offY - oy * chh, bw * 4 * cw, bh * 4 * chh);
         ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
       }
       return { gx0, gy0, offX, offY, cols, rows };

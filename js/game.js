@@ -66,7 +66,7 @@
     if (st.mode === 'intro') {
       const a = st.t * 0.06;
       fx = world.cx + Math.cos(a) * 60; fy = world.cy - 10 + Math.sin(a * 1.3) * 22;
-    } else { fx = st.x + 0.5; fy = st.y - 4; }
+    } else { fx = st.x + 0.5; fy = st.y - 5; }
     const vw = canvas.width, vh = canvas.height;
     let x = fx * CW - vw / 2, y = fy * CH - vh / 2;
     const ww = W * CW, wh = H * CH;
@@ -212,7 +212,7 @@
 
   /* ---------------- actualización ---------------- */
   function update(dt) {
-    st.t += dt;
+    st.t += dt; st.dtR = dt;
     updateBirds(dt); updateDucks(dt);
     st.night += clamp(st.nightT - st.night, -dt * 0.7, dt * 0.7);
     document.body.classList.toggle('day', st.night < 0.5);
@@ -294,17 +294,61 @@
     return { x, y: Math.min(y, ty - 1), ty, v: 55 + Math.random() * 25 };
   }
 
-  /* ---------------- personaje en ASCII (7×8 celdas) ---------------- */
-  // Cada fila: [caracteres, claves de color]. H pelo · S piel · E ojos · M boca · C chaqueta · a manga
-  // W camiseta · K mochila · B cinturón · P pantalón · F zapatos
+  /* ---------------- personaje en ASCII (11×12 celdas, con volumen) ----------------
+     Cada fila: [caracteres, claves]. Cada clave tiene color de trazo (el carácter) y color de
+     relleno (el fondo de la celda), así la figura se lee sólida y con volumen sin dejar de ser texto.
+     H pelo · h pelo en sombra · j brillo del pelo · S piel · s piel en sombra · E ojo · M boca
+     C chaqueta · c chaqueta en sombra · a manga · W camiseta · Z cremallera · K mochila
+     B cinturón · Y hebilla · P pantalón · F zapato */
   const A_TOP = {
-    down: [[' ,###, ', ' HHHHH '], [' (o o) ', ' SE ES '], ['  \\_/  ', '  SMS  '], [' /[#]\\ ', ' aCWCa '], ['o |#| o', 'S CWC S'], ['  [=]  ', '  BBB  ']],
-    up: [[' ,###, ', ' HHHHH '], [' (###) ', ' HHHHH '], ['  |_|  ', '  SSS  '], [' /[#]\\ ', ' aKKKa '], ['o |#| o', 'S KKK S'], ['  [=]  ', '  BBB  ']],
-    right: [['  ,##, ', '  HHHH '], ['  (#o> ', '  HHES '], ['   \\_) ', '   SSS '], [' [|#\\  ', ' KCCa  '], [' [|#|o ', ' KCWCS '], ['  [=]  ', '  BBB  ']]
+    down: [
+      ['  ,-~~~-,  ', '  hHHjHHh  '],
+      ['  /))%((\\  ', '  hHHjHHh  '],
+      [" (/'''''\\) ", ' hHSSSSSHh '],
+      [' |( o o )| ', ' hSSESESSh '],
+      ['  ( ._. )  ', '  sSSMSSs  '],
+      ["   '-v-'   ", '   sSSSs   '],
+      [' _/#\\=/#\\_ ', ' cCCCWCCCc '],
+      ['/|##|:|##|\\', 'aCCCCZCCCca'],
+      ['@|#[|:|]#|@', 'SCCCCZCCCcS'],
+      [" '[==o==]' ", ' cBBBYBBBc ']
+    ],
+    up: [
+      ['  ,-~~~-,  ', '  hHHjHHh  '],
+      ['  /))%((\\  ', '  hHHjHHh  '],
+      [' ((((%)))) ', ' hHHHjHHHh '],
+      [' )))(%)((( ', ' hHHHjHHHh '],
+      ["  '%%%%%'  ", '  shHHHhs  '],
+      ['   _|_|_   ', '   cSSSc   '],
+      [' _/[===]\\_ ', ' cCKKKKKCc '],
+      ['/|#|###|#|\\', 'aCKKKKKKKca'],
+      ['@|#[___]#|@', 'SCKKKKKKKcS'],
+      [" '[=====]' ", ' cBBBBBBBc ']
+    ],
+    right: [
+      ['    ,-~~-, ', '    hHjHHh '],
+      ['   /))%((\\ ', '   hHHjHHh '],
+      ["   %%%/''\\ ", '   hHHHSSS '],
+      ['   %%(  o> ', '   hhSSSES '],
+      ['    %\\ ._) ', '    hsSMSS '],
+      ['    _\\_/_  ', '    cSSSc  '],
+      ['   [#/##\\  ', '   KKCCCc  '],
+      ['   [#|##|  ', '   KKCCCc  '],
+      ['   [_|#@|  ', '   KKCCSc  '],
+      ['    [==o]  ', '    BBBYB  ']
+    ]
   };
   const A_LEGS = {
-    down: [[['  | |  ', '  P P  '], [' _| |_ ', ' FP PF ']], [['  / \\  ', '  P P  '], [' _/ \\_ ', ' FP PF ']], [['  | \\  ', '  P P  '], [' _|  \\_', ' FP  PF']]],
-    right: [[['  | |  ', '  P P  '], ['  |_|_ ', '  PFPF ']], [['  / \\  ', '  P P  '], [' /_  \\_', ' PF  PF']], [['  |\\   ', '  PP   '], ['  |_\\_ ', '  PFPF ']]]
+    down: [
+      [['   || ||   ', '   PP PP   '], ['  (_| |_)  ', '  FFP PFF  ']],
+      [['   /| ||   ', '   PP PP   '], ['  (_/ (_)  ', '  FFP FFF  ']],
+      [['   || |\\   ', '   PP PP   '], ['  (_) \\_)  ', '  FFF PFF  ']]
+    ],
+    right: [
+      [['     ||    ', '     PP    '], ['     (__>  ', '     FFFF  ']],
+      [['    /  \\   ', '    P  P   '], ['   (_>  \\_>', '   FFF  PFF']],
+      [['     |\\    ', '     PP    '], ['     (_\\_> ', '     FFPFF ']]
+    ]
   };
   const SWAP = { '(': ')', ')': '(', '[': ']', ']': '[', '/': '\\', '\\': '/', '<': '>', '>': '<' };
   const mirrorA = ([c, k]) => [c.split('').reverse().map((ch) => SWAP[ch] || ch).join(''), k.split('').reverse().join('')];
@@ -316,91 +360,119 @@
       return d === 'left' ? rows.map(mirrorA) : rows;
     });
   });
-  const A_LANTERN = { down: [6, 5], up: [6, 5], right: [5, 5], left: [1, 5] };
+  const SKIN_F = [0.98, 0.76, 0.6];
+  // [trazo, relleno]
   const A_PAL = {
-    H: [0.95, 0.6, 0.32], S: [1, 0.8, 0.64], E: [1, 1, 1], M: [0.95, 0.45, 0.4], C: [1, 0.52, 0.26], a: [0.9, 0.42, 0.2],
-    W: [1, 0.96, 0.86], K: [0.72, 0.5, 0.3], B: [0.6, 0.45, 0.3], P: [0.42, 0.56, 0.95], F: [0.55, 0.4, 0.3]
+    H: [[1, 0.7, 0.4], [0.55, 0.3, 0.14]], h: [[0.8, 0.48, 0.24], [0.38, 0.2, 0.1]], j: [[1, 0.88, 0.62], [0.64, 0.37, 0.18]],
+    S: [[0.4, 0.2, 0.14], SKIN_F], s: [[0.34, 0.17, 0.12], [0.8, 0.58, 0.44]], E: [[0.04, 0.03, 0.06], SKIN_F], M: [[0.55, 0.1, 0.1], SKIN_F],
+    C: [[1, 0.68, 0.4], [0.8, 0.35, 0.14]], c: [[0.86, 0.46, 0.22], [0.55, 0.22, 0.09]], a: [[1, 0.62, 0.34], [0.68, 0.28, 0.12]],
+    W: [[0.4, 0.36, 0.32], [0.95, 0.92, 0.85]], Z: [[0.95, 0.95, 1], [0.55, 0.24, 0.1]], K: [[0.92, 0.7, 0.44], [0.45, 0.3, 0.16]],
+    B: [[0.78, 0.58, 0.36], [0.26, 0.17, 0.1]], Y: [[1, 0.9, 0.42], [0.26, 0.17, 0.1]], P: [[0.62, 0.74, 1], [0.22, 0.3, 0.62]],
+    F: [[0.78, 0.58, 0.42], [0.25, 0.16, 0.12]]
   };
+  const A_LANTERN = { down: [10, 9], up: [10, 9], right: [9, 9], left: [1, 9] };
+  function playerShadow(put) {
+    if (!put.shade) return;
+    const k = 0.55 + st.night * 0.25;
+    for (let i = -4; i <= 4; i++) put.shade(st.x + i, st.y, Math.abs(i) > 3 ? (1 + k) / 2 : k);
+    for (let i = -3; i <= 3; i++) put.shade(st.x + i, st.y + 1, Math.abs(i) > 2 ? (2 + k) / 3 : (1 + k) / 2);
+  }
   function drawPlayerAscii(put, glow) {
     const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
     const rows = ASPR[st.dir][frame], baseY = st.y + 0.6;
     rows.forEach(([chars, keys], j) => {
-      for (let i = 0; i < 7; i++) {
-        const ch = chars[i]; if (ch === ' ') continue;
-        const c = A_PAL[keys[i]] || A_PAL.C;
-        put(st.x - 3 + i, st.y - 7 + j, ch, c[0], c[1], c[2], baseY, 1);
+      for (let i = 0; i < 11; i++) {
+        const key = keys[i]; if (key === ' ') continue;
+        const pal = A_PAL[key] || A_PAL.C, d = i - 5;
+        // luz suave desde arriba a la izquierda: da volumen a la figura
+        const f = 1.06 - d * 0.035 - Math.abs(d) * 0.02 + (j < 3 ? 0.05 : 0);
+        const g = pal[0], fl = pal[1];
+        const ff = f * ('SsEMW'.indexOf(key) >= 0 ? 0.88 : 0.58);
+        put(st.x - 5 + i, st.y - 11 + j, chars[i], g[0] * f, g[1] * f, g[2] * f, baseY, 1, [fl[0] * ff, fl[1] * ff, fl[2] * ff]);
       }
     });
     const [lc, lr] = A_LANTERN[st.dir];
-    put(st.x - 3 + lc, st.y - 7 + lr, '¤', 1, 0.82, 0.4, baseY, glow ? 2 : 1);
+    put(st.x - 5 + lc, st.y - 11 + lr, '¤', 1, 0.85, 0.42, baseY, glow ? 2 : 1, glow ? [0.55, 0.35, 0.12] : [0.3, 0.22, 0.12]);
   }
   function lanternPos() {
     const [lc, lr] = A_LANTERN[st.dir];
-    return { x: st.x - 3 + lc, y: st.y - 7 + lr };
+    return { x: st.x - 5 + lc, y: st.y - 11 + lr };
   }
 
-  /* ---------------- personaje en pixel art (14×32 subpíxeles) ---------------- */
-  const HEADS = {
-    down: ['..hHh..', '.hHHHh.', '.hSSSh.', '.SESES.', '..sSs..'],
-    up: ['..hHh..', '.hHHHh.', '.hHHHh.', '.hhHhh.', '..sSs..'],
-    right: ['..hHh..', '.hHHHH.', '.hhSSS.', '.hhSSE.', '..sSSs.']
-  };
-  const BODIES = {
-    down: ['.CCWCC.', 'aCCWCCa', 'acCCCca', 'acCCCca', 'S.BBB.S'],
-    up: ['.CCCCC.', 'aCKKKCa', 'aCKKKCa', 'acKKKca', 'S.BBB.S'],
-    right: ['..CCC..', '.KCCCC.', '.KCaCC.', '.KCaCC.', '..BBSS.']
-  };
-  const LEGS6 = {
+  /* ---------------- personaje en pixel art (12×24 píxeles = 12×12 celdas) ---------------- */
+  const PX_TOP = {
     down: [
-      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '..p.p..', '.FF.FF.'],
-      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '.FF.p..', '....FF.'],
-      ['..PPP..', '..PpP..', '..P.P..', '..P.P..', '..p.FF.', '.FF....']
+      '....hhhh....', '..hHHjjHHh..', '.hHHHjjHHHh.', '.hHHHHHHHHh.', '.hHHSSSSHHh.', '.hHSSSSSSHh.',
+      '.hSeESSEeSh.', '..SSSSSSSS..', '..sSSssSSs..', '...SSMMSS...', '....sSSs....',
+      '..cCCWWCCc..', '.kCCCWWCCCc.', 'kCCCCWWCCCCc', 'kC.CCWWCC.Cc', 'kC.CCWWCC.Cc', 'SS.cCWWCc.SS', '..BBBYYBBB..'
+    ],
+    up: [
+      '....hhhh....', '..hHHjjHHh..', '.hHHHjjHHHh.', '.hHHHHHHHHh.', '.hHHHHHHHHh.', '.hHHHjHHHHh.',
+      '.hHHHHHHHHh.', '..hHHHHHHh..', '..hhHHHHhh..', '...sSSSSs...', '....sSSs....',
+      '..cCKKKKCc..', '.kCKKKKKKCc.', 'kCCKKmmKKCCc', 'kC.KKKKKK.Cc', 'kC.KKKKKK.Cc', 'SS.cKKKKc.SS', '..BBBBBBBB..'
     ],
     right: [
-      ['..PPP..', '..PPP..', '..PP...', '..PP...', '..pp...', '..FFF..'],
-      ['..PPP..', '..PPPP.', '.PP..P.', '.P...P.', '.p...p.', 'FF...FF'],
-      ['..PPP..', '..PPP..', '..PP...', '...P...', '..pp...', '..FFF..']
+      '.....hhhh...', '...hHHjjHh..', '..hHHHjjHHh.', '..hHHHHHHHh.', '..hHHHHSSSh.', '..hHHHSSSSS.',
+      '..hHHHSSSeE.', '..hHHsSSSSSS', '...hhsSSSSs.', '....sSSSMs..', '.....sSSs...',
+      '....KCCWWc..', '...KKCCCWc..', '...KKCkCCc..', '...KKCkCCc..', '...KKCkCCc..', '....cCSSCc..', '....BBBBY...'
+    ]
+  };
+  const PX_LEGS = {
+    down: [
+      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '..PPp..PPp..', '.FFFf..FFFf.', '.FFFF..FFFF.'],
+      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '.FFFf..PPp..', '.FFFF..FFFf.', '.......FFFF.'],
+      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '..PPp..FFFf.', '.FFFf..FFFF.', '.FFFF.......']
+    ],
+    right: [
+      ['....PPPPP...', '....PPPp....', '....PPPp....', '....PPPp....', '....FFFFf...', '....FFFFFF..'],
+      ['....PPPPP...', '...PPp.PPp..', '..PPp...PPp.', '..PPp...PPp.', '.FFFf...FFFf', '.FFFF...FFFF'],
+      ['....PPPPP...', '....PPPp....', '....PPpPp...', '....PPp.Pp..', '....FFFfFFf.', '....FFFF.FF.']
     ]
   };
   const SPR = {};
   ['down', 'up', 'right', 'left'].forEach((d) => {
     const base = d === 'left' ? 'right' : d;
     SPR[d] = [0, 1, 2].map((f) => {
-      const rows = HEADS[base].concat(BODIES[base], LEGS6[base === 'up' ? 'down' : base][f]);
+      const rows = PX_TOP[base].concat(PX_LEGS[base === 'up' ? 'down' : base][f]);
       return d === 'left' ? rows.map((r) => r.split('').reverse().join('')) : rows;
     });
   });
   const PX_PAL = {};
   Object.entries({
-    H: '#7a4628', h: '#4a2816', S: '#f6c8a2', s: '#cf946c', E: '#1c1620', C: '#ec7a40', c: '#b0502a', a: '#d2642f',
-    W: '#f8eedc', K: '#8a6038', B: '#3a2a1c', P: '#3a52a0', p: '#28397a', F: '#2b1d16', m: '#4a4a52', L: '#ffd27a', O: '#120c10'
+    H: '#8a4e2a', h: '#542c16', j: '#c07840', S: '#f6c8a2', s: '#d29872', E: '#1c1620', e: '#fbf4ec', M: '#b04a44',
+    C: '#ee7a40', c: '#b0502a', k: '#ffa468', a: '#d2642f', W: '#f8eedc', K: '#8a6038', B: '#3a2a1c', Y: '#ffd860',
+    P: '#3d58a8', p: '#28397a', F: '#2b1d16', f: '#5a4030', m: '#5a5a64', L: '#ffd27a', O: '#120c10'
   }).forEach(([k, v]) => (PX_PAL[k] = E.rgbf(v)));
-  const PX_LANTERN = { down: [6, 10], up: [6, 10], right: [5, 10], left: [1, 10] };
-  // Cada píxel del sprite = 2×2 subpíxeles; se añade un contorno oscuro para que se lea bien.
+  const PX_LANTERN = { down: [11, 17], up: [11, 17], right: [9, 17], left: [2, 17] };
+  // Cada píxel del sprite = 2×2 subpíxeles (1 celda de ancho, media de alto); contorno oscuro alrededor.
   function drawPlayerPixel(put, glow) {
     const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
     const rows = SPR[st.dir][frame].slice();
     const [lc, lr] = PX_LANTERN[st.dir];
     const set = (r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
     set(lr, lc, 'm'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L'); set(lr + 3, lc, 'm');
-    const sx0 = (st.x - 3) * 2, sy0 = (st.y - 7) * 4, baseY = st.y + 0.6;
-    const at = (r, c) => (r >= 0 && r < 16 && c >= 0 && c < 7 ? rows[r][c] : '.');
-    for (let r = -1; r <= 16; r++)
-      for (let c = -1; c <= 7; c++) {
+    const NR = rows.length, NC = 12;
+    const sx0 = (st.x - 6) * 2, sy0 = (st.y - 11) * 4, baseY = st.y + 0.6;
+    const at = (r, c) => (r >= 0 && r < NR && c >= 0 && c < NC ? rows[r][c] : '.');
+    for (let r = -1; r <= NR; r++)
+      for (let c = -1; c <= NC; c++) {
         let k = at(r, c);
         if (k === '.') {
           if (at(r - 1, c) !== '.' || at(r + 1, c) !== '.' || at(r, c - 1) !== '.' || at(r, c + 1) !== '.') k = 'O'; else continue;
         }
         const col = PX_PAL[k], mode = k === 'L' && glow ? 2 : k === 'O' ? 0 : 1;
+        // volumen: luz desde arriba a la izquierda y borde inferior de cada zona más oscuro
+        const below = at(r + 1, c), edge = below !== k && below !== '.' && k !== 'O' && k !== 'L' ? 0.86 : 1;
+        const vol = k === 'O' || k === 'L' || k === 'e' ? 1 : (1.08 - (c - 5.5) * 0.03) * edge;
         for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
-          // pequeño sombreado: la mitad derecha de cada píxel un poco más oscura en la ropa
-          const sh = dx === 1 && (k === 'C' || k === 'P' || k === 'H') ? 0.9 : 1;
+          const sh = vol * (dy === 0 && dx === 0 && (k === 'H' || k === 'C' || k === 'j') ? 1.08 : 1);
           put.px(sx0 + c * 2 + dx, sy0 + r * 2 + dy, col[0] * sh, col[1] * sh, col[2] * sh, baseY, mode);
         }
       }
   }
   function drawPlayer(put) {
     const glow = st.night > 0.4;
+    playerShadow(put);
     if (st.pixel) drawPlayerPixel(put, glow); else drawPlayerAscii(put, glow);
   }
 
@@ -500,8 +572,12 @@
       lightsFrame.push({ x: L.x, y: L.y, r: L.r, c: L.c, i: i * night });
     }
     if (st.mode !== 'intro' && night > 0.02) {
-      const lp = lanternPos();
-      lightsFrame.push({ x: lp.x + 0.5, y: lp.y + 0.5, r: 32, c: [1, 0.72, 0.38], i: (1.05 + Math.sin(t * 10) * 0.05 + Math.sin(t * 23) * 0.03) * night });
+      // la luz del farol sigue al personaje de forma suave (sin saltos de celda en celda)
+      const lp = lanternPos(), tx = lp.x + 0.5, ty = lp.y + 0.5;
+      if (st.lpx === undefined || Math.abs(st.lpx - tx) > 12 || Math.abs(st.lpy - ty) > 12) { st.lpx = tx; st.lpy = ty; }
+      const kk = Math.min(1, (st.dtR || 0.016) * 9);
+      st.lpx += (tx - st.lpx) * kk; st.lpy += (ty - st.lpy) * kk;
+      lightsFrame.push({ x: st.lpx, y: st.lpy, r: 32, c: [1, 0.72, 0.38], i: (1.04 + Math.sin(t * 6) * 0.025) * night });
     }
     if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
@@ -608,7 +684,7 @@
       const nm = (P.name || '').split(' ')[0];
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
-      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.8) * CH - oy);
+      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 12.6) * CH - oy);
       // etiquetas de los objetos interactivos: siempre se sabe qué es cada cosa
       ctx.font = `700 ${Math.round(fs * 0.78)}px ${E.FONT}`;
       for (const o of world.objects) {
