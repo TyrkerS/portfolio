@@ -30,8 +30,8 @@
     const w = window.innerWidth, h = window.innerHeight;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     isMobile = w < 761;
-    let base = isMobile ? w / 60 : w / 150;
-    base = clamp(base, isMobile ? 5.6 : 7, 10.5) * zoom;
+    let base = isMobile ? w / 62 : w / 160;
+    base = clamp(base, isMobile ? 5.4 : 6.8, 10.2) * zoom;
     if (st.pixel) {
       // en pixel art: celdas pares para que cada subpíxel (2×4) sea entero
       CW = Math.max(4, Math.round((base * dpr) / 2) * 2);
@@ -66,7 +66,7 @@
     if (st.mode === 'intro') {
       const a = st.t * 0.06;
       fx = world.cx + Math.cos(a) * 60; fy = world.cy - 10 + Math.sin(a * 1.3) * 22;
-    } else { fx = st.x + 0.5; fy = st.y - 5; }
+    } else { fx = st.x + 0.5; fy = st.y - 4; }
     const vw = canvas.width, vh = canvas.height;
     let x = fx * CW - vw / 2, y = fy * CH - vh / 2;
     const ww = W * CW, wh = H * CH;
@@ -294,186 +294,157 @@
     return { x, y: Math.min(y, ty - 1), ty, v: 55 + Math.random() * 25 };
   }
 
-  /* ---------------- personaje en ASCII (11×12 celdas, con volumen) ----------------
-     Cada fila: [caracteres, claves]. Cada clave tiene color de trazo (el carácter) y color de
-     relleno (el fondo de la celda), así la figura se lee sólida y con volumen sin dejar de ser texto.
-     H pelo · h pelo en sombra · j brillo del pelo · S piel · s piel en sombra · E ojo · M boca
-     C chaqueta · c chaqueta en sombra · a manga · W camiseta · Z cremallera · K mochila
-     B cinturón · Y hebilla · P pantalón · F zapato */
-  const A_TOP = {
+  /* ---------------- personaje (7×8 celdas) dibujado con caracteres a media celda ----------------
+     Cada celda del mundo alberga 2×2 caracteres pequeños: 14×16 "puntos" por personaje.
+     El dibujo es un mapa de colores; cada punto se convierte en un carácter según su brillo
+     (rampa de densidad), igual que el resto del mundo, y se ilumina con las luces de la escena.
+     H pelo · h pelo oscuro · j brillo · S piel · s piel en sombra · e blanco del ojo · E pupila
+     M boca · C chaqueta · c chaqueta en sombra · a manga · W camiseta · K mochila · m hebilla mochila
+     B cinturón · Y hebilla · P pantalón · p pantalón en sombra · F zapato · f suela */
+  const FT = {
     down: [
-      ['  ,-~~~-,  ', '  hHHjHHh  '],
-      ['  /))%((\\  ', '  hHHjHHh  '],
-      [" (/'''''\\) ", ' hHSSSSSHh '],
-      [' |( o o )| ', ' hSSESESSh '],
-      ['  ( ._. )  ', '  sSSMSSs  '],
-      ["   '-v-'   ", '   sSSSs   '],
-      [' _/#\\=/#\\_ ', ' cCCCWCCCc '],
-      ['/|##|:|##|\\', 'aCCCCZCCCca'],
-      ['@|#[|:|]#|@', 'SCCCCZCCCcS'],
-      [" '[==o==]' ", ' cBBBYBBBc ']
+      '....hhhhhh....', '...hHHjjHHh...', '..hHeESSEeHh..', '...SSSssSSS...', '....sSMMSs....', '.....sSSs.....',
+      '...cCCWWCCc...', '..aCCCWWCCCa..', '..aCCCWWCCCa..', '..SccCWWCccS..', '....BBYYBB....'
     ],
     up: [
-      ['  ,-~~~-,  ', '  hHHjHHh  '],
-      ['  /))%((\\  ', '  hHHjHHh  '],
-      [' ((((%)))) ', ' hHHHjHHHh '],
-      [' )))(%)((( ', ' hHHHjHHHh '],
-      ["  '%%%%%'  ", '  shHHHhs  '],
-      ['   _|_|_   ', '   cSSSc   '],
-      [' _/[===]\\_ ', ' cCKKKKKCc '],
-      ['/|#|###|#|\\', 'aCKKKKKKKca'],
-      ['@|#[___]#|@', 'SCKKKKKKKcS'],
-      [" '[=====]' ", ' cBBBBBBBc ']
+      '....hhhhhh....', '...hHHjjHHh...', '..hHHHjjHHHh..', '...hHHHHHHh...', '....hHHHHh....', '.....sSSs.....',
+      '...cKKKKKKc...', '..aCKKKKKKCa..', '..aCKKmmKKCa..', '..ScKKKKKKcS..', '....BBBBBB....'
     ],
     right: [
-      ['    ,-~~-, ', '    hHjHHh '],
-      ['   /))%((\\ ', '   hHHjHHh '],
-      ["   %%%/''\\ ", '   hHHHSSS '],
-      ['   %%(  o> ', '   hhSSSES '],
-      ['    %\\ ._) ', '    hsSMSS '],
-      ['    _\\_/_  ', '    cSSSc  '],
-      ['   [#/##\\  ', '   KKCCCc  '],
-      ['   [#|##|  ', '   KKCCCc  '],
-      ['   [_|#@|  ', '   KKCCSc  '],
-      ['    [==o]  ', '    BBBYB  ']
+      '.....hhhhh....', '....hHHjjHh...', '...hHHHSSeE...', '...hHHsSSSSS..', '....hhsSSMs...', '.....sSSs.....',
+      '.....KCCWc....', '....KKCCCWc...', '....KKCaCCc...', '....KKcSSc....', '.....BBBBY....'
     ]
   };
-  const A_LEGS = {
+  const FL = {
     down: [
-      [['   || ||   ', '   PP PP   '], ['  (_| |_)  ', '  FFP PFF  ']],
-      [['   /| ||   ', '   PP PP   '], ['  (_/ (_)  ', '  FFP FFF  ']],
-      [['   || |\\   ', '   PP PP   '], ['  (_) \\_)  ', '  FFF PFF  ']]
+      ['....PPPPPP....', '...PPp..PPp...', '...PPp..PPp...', '...PPp..PPp...', '..FFFf..FFFf..'],
+      ['....PPPPPP....', '...PPp..PPp...', '..PPp....PPp..', '..PPp....PPp..', '.FFFf....FFFf.']
     ],
     right: [
-      [['     ||    ', '     PP    '], ['     (__>  ', '     FFFF  ']],
-      [['    /  \\   ', '    P  P   '], ['   (_>  \\_>', '   FFF  PFF']],
-      [['     |\\    ', '     PP    '], ['     (_\\_> ', '     FFPFF ']]
+      ['.....PPPP.....', '.....PPPp.....', '.....PPPp.....', '.....PPPp.....', '.....FFFFf....'],
+      ['.....PPPP.....', '....PPp.Pp....', '...PPp...PPp..', '..PPp.....PP..', '.FFFf.....FFf.']
     ]
   };
-  const SWAP = { '(': ')', ')': '(', '[': ']', ']': '[', '/': '\\', '\\': '/', '<': '>', '>': '<' };
-  const mirrorA = ([c, k]) => [c.split('').reverse().map((ch) => SWAP[ch] || ch).join(''), k.split('').reverse().join('')];
-  const ASPR = {};
+  const FSPR = {};
   ['down', 'up', 'right', 'left'].forEach((d) => {
     const base = d === 'left' ? 'right' : d;
-    ASPR[d] = [0, 1, 2].map((f) => {
-      const rows = A_TOP[base].concat(A_LEGS[base === 'up' ? 'down' : base][f]);
-      return d === 'left' ? rows.map(mirrorA) : rows;
-    });
-  });
-  const SKIN_F = [0.98, 0.76, 0.6];
-  // [trazo, relleno]
-  const A_PAL = {
-    H: [[1, 0.7, 0.4], [0.55, 0.3, 0.14]], h: [[0.8, 0.48, 0.24], [0.38, 0.2, 0.1]], j: [[1, 0.88, 0.62], [0.64, 0.37, 0.18]],
-    S: [[0.4, 0.2, 0.14], SKIN_F], s: [[0.34, 0.17, 0.12], [0.8, 0.58, 0.44]], E: [[0.04, 0.03, 0.06], SKIN_F], M: [[0.55, 0.1, 0.1], SKIN_F],
-    C: [[1, 0.68, 0.4], [0.8, 0.35, 0.14]], c: [[0.86, 0.46, 0.22], [0.55, 0.22, 0.09]], a: [[1, 0.62, 0.34], [0.68, 0.28, 0.12]],
-    W: [[0.4, 0.36, 0.32], [0.95, 0.92, 0.85]], Z: [[0.95, 0.95, 1], [0.55, 0.24, 0.1]], K: [[0.92, 0.7, 0.44], [0.45, 0.3, 0.16]],
-    B: [[0.78, 0.58, 0.36], [0.26, 0.17, 0.1]], Y: [[1, 0.9, 0.42], [0.26, 0.17, 0.1]], P: [[0.62, 0.74, 1], [0.22, 0.3, 0.62]],
-    F: [[0.78, 0.58, 0.42], [0.25, 0.16, 0.12]]
-  };
-  const A_LANTERN = { down: [10, 9], up: [10, 9], right: [9, 9], left: [1, 9] };
-  function playerShadow(put) {
-    if (!put.shade) return;
-    const k = 0.55 + st.night * 0.25;
-    for (let i = -4; i <= 4; i++) put.shade(st.x + i, st.y, Math.abs(i) > 3 ? (1 + k) / 2 : k);
-    for (let i = -3; i <= 3; i++) put.shade(st.x + i, st.y + 1, Math.abs(i) > 2 ? (2 + k) / 3 : (1 + k) / 2);
-  }
-  function drawPlayerAscii(put, glow) {
-    const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
-    const rows = ASPR[st.dir][frame], baseY = st.y + 0.6;
-    rows.forEach(([chars, keys], j) => {
-      for (let i = 0; i < 11; i++) {
-        const key = keys[i]; if (key === ' ') continue;
-        const pal = A_PAL[key] || A_PAL.C, d = i - 5;
-        // luz suave desde arriba a la izquierda: da volumen a la figura
-        const f = 1.06 - d * 0.035 - Math.abs(d) * 0.02 + (j < 3 ? 0.05 : 0);
-        const g = pal[0], fl = pal[1];
-        const ff = f * ('SsEMW'.indexOf(key) >= 0 ? 0.88 : 0.58);
-        put(st.x - 5 + i, st.y - 11 + j, chars[i], g[0] * f, g[1] * f, g[2] * f, baseY, 1, [fl[0] * ff, fl[1] * ff, fl[2] * ff]);
-      }
-    });
-    const [lc, lr] = A_LANTERN[st.dir];
-    put(st.x - 5 + lc, st.y - 11 + lr, '¤', 1, 0.85, 0.42, baseY, glow ? 2 : 1, glow ? [0.55, 0.35, 0.12] : [0.3, 0.22, 0.12]);
-  }
-  function lanternPos() {
-    const [lc, lr] = A_LANTERN[st.dir];
-    return { x: st.x - 5 + lc, y: st.y - 11 + lr };
-  }
-
-  /* ---------------- personaje en pixel art (12×24 píxeles = 12×12 celdas) ---------------- */
-  const PX_TOP = {
-    down: [
-      '....hhhh....', '..hHHjjHHh..', '.hHHHjjHHHh.', '.hHHHHHHHHh.', '.hHHSSSSHHh.', '.hHSSSSSSHh.',
-      '.hSeESSEeSh.', '..SSSSSSSS..', '..sSSssSSs..', '...SSMMSS...', '....sSSs....',
-      '..cCCWWCCc..', '.kCCCWWCCCc.', 'kCCCCWWCCCCc', 'kC.CCWWCC.Cc', 'kC.CCWWCC.Cc', 'SS.cCWWCc.SS', '..BBBYYBBB..'
-    ],
-    up: [
-      '....hhhh....', '..hHHjjHHh..', '.hHHHjjHHHh.', '.hHHHHHHHHh.', '.hHHHHHHHHh.', '.hHHHjHHHHh.',
-      '.hHHHHHHHHh.', '..hHHHHHHh..', '..hhHHHHhh..', '...sSSSSs...', '....sSSs....',
-      '..cCKKKKCc..', '.kCKKKKKKCc.', 'kCCKKmmKKCCc', 'kC.KKKKKK.Cc', 'kC.KKKKKK.Cc', 'SS.cKKKKc.SS', '..BBBBBBBB..'
-    ],
-    right: [
-      '.....hhhh...', '...hHHjjHh..', '..hHHHjjHHh.', '..hHHHHHHHh.', '..hHHHHSSSh.', '..hHHHSSSSS.',
-      '..hHHHSSSeE.', '..hHHsSSSSSS', '...hhsSSSSs.', '....sSSSMs..', '.....sSSs...',
-      '....KCCWWc..', '...KKCCCWc..', '...KKCkCCc..', '...KKCkCCc..', '...KKCkCCc..', '....cCSSCc..', '....BBBBY...'
-    ]
-  };
-  const PX_LEGS = {
-    down: [
-      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '..PPp..PPp..', '.FFFf..FFFf.', '.FFFF..FFFF.'],
-      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '.FFFf..PPp..', '.FFFF..FFFf.', '.......FFFF.'],
-      ['..PPPPPPPP..', '..PPp..PPp..', '..PPp..PPp..', '..PPp..FFFf.', '.FFFf..FFFF.', '.FFFF.......']
-    ],
-    right: [
-      ['....PPPPP...', '....PPPp....', '....PPPp....', '....PPPp....', '....FFFFf...', '....FFFFFF..'],
-      ['....PPPPP...', '...PPp.PPp..', '..PPp...PPp.', '..PPp...PPp.', '.FFFf...FFFf', '.FFFF...FFFF'],
-      ['....PPPPP...', '....PPPp....', '....PPpPp...', '....PPp.Pp..', '....FFFfFFf.', '....FFFF.FF.']
-    ]
-  };
-  const SPR = {};
-  ['down', 'up', 'right', 'left'].forEach((d) => {
-    const base = d === 'left' ? 'right' : d;
-    SPR[d] = [0, 1, 2].map((f) => {
-      const rows = PX_TOP[base].concat(PX_LEGS[base === 'up' ? 'down' : base][f]);
+    FSPR[d] = [0, 1].map((f) => {
+      const rows = FT[base].concat(FL[base === 'up' ? 'down' : base][f]);
       return d === 'left' ? rows.map((r) => r.split('').reverse().join('')) : rows;
     });
   });
-  const PX_PAL = {};
+  const F_PAL = {};
   Object.entries({
-    H: '#8a4e2a', h: '#542c16', j: '#c07840', S: '#f6c8a2', s: '#d29872', E: '#1c1620', e: '#fbf4ec', M: '#b04a44',
-    C: '#ee7a40', c: '#b0502a', k: '#ffa468', a: '#d2642f', W: '#f8eedc', K: '#8a6038', B: '#3a2a1c', Y: '#ffd860',
-    P: '#3d58a8', p: '#28397a', F: '#2b1d16', f: '#5a4030', m: '#5a5a64', L: '#ffd27a', O: '#120c10'
-  }).forEach(([k, v]) => (PX_PAL[k] = E.rgbf(v)));
-  const PX_LANTERN = { down: [11, 17], up: [11, 17], right: [9, 17], left: [2, 17] };
-  // Cada píxel del sprite = 2×2 subpíxeles (1 celda de ancho, media de alto); contorno oscuro alrededor.
-  function drawPlayerPixel(put, glow) {
-    const frame = st.moving > 0 ? 1 + (Math.floor(st.step / 3) % 2) : 0;
-    const rows = SPR[st.dir][frame].slice();
-    const [lc, lr] = PX_LANTERN[st.dir];
+    H: '#9a5a30', h: '#5e321a', j: '#d08a4c', S: '#f4c49c', s: '#c98d68', e: '#fbf4ec', E: '#241a22', M: '#b44a44',
+    C: '#ee7a40', c: '#a84a26', a: '#d2642f', W: '#efe6d6', K: '#8a6038', m: '#d8b060', B: '#4a3422', Y: '#ffd860',
+    P: '#4560b4', p: '#2c3c80', F: '#3a2a20', f: '#5a4030', L: '#ffd27a', n: '#6a6a74'
+  }).forEach(([k, v]) => (F_PAL[k] = E.rgbf(v)));
+  // carácter fijo para los puntos que son rasgos; el resto sale de la rampa de densidad
+  const F_CH = { e: 'o', E: '●', M: '-', Y: '■', m: '¤', L: '█', n: '▀' };
+  // rampa propia de cada material (de menos a más denso): pelo con mechones, pantalón con
+  // rayas verticales, chaqueta tejida… así cada parte se reconoce por su textura
+  const MRAMP = { H: ';/(%&#', h: ':;/(%', j: '/(%&#', S: '=+oO0@', s: '-=+oO0', C: '+x*#%&', c: '=+x*#', a: '+x*#%',
+    W: ':=+#', K: '=x#%&', B: '-==', P: ':|lI#', p: '.:|lI', F: '=o#@', f: '-=o' };
+  const F_LANTERN = { down: [12, 10], up: [12, 10], right: [10, 10], left: [3, 10] };
+  function playerRows() {
+    const frame = st.moving > 0 && Math.floor(st.step / 3) % 2 ? 1 : 0;
+    const rows = FSPR[st.dir][frame].slice();
+    const [lc, lr] = F_LANTERN[st.dir];
     const set = (r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
-    set(lr, lc, 'm'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L'); set(lr + 3, lc, 'm');
-    const NR = rows.length, NC = 12;
-    const sx0 = (st.x - 6) * 2, sy0 = (st.y - 11) * 4, baseY = st.y + 0.6;
-    const at = (r, c) => (r >= 0 && r < NR && c >= 0 && c < NC ? rows[r][c] : '.');
-    for (let r = -1; r <= NR; r++)
-      for (let c = -1; c <= NC; c++) {
-        let k = at(r, c);
-        if (k === '.') {
-          if (at(r - 1, c) !== '.' || at(r + 1, c) !== '.' || at(r, c - 1) !== '.' || at(r, c + 1) !== '.') k = 'O'; else continue;
+    set(lr, lc, 'n'); set(lr + 1, lc, 'L'); set(lr + 2, lc, 'L');
+    return rows;
+  }
+  // brillo de cada punto: color base + volumen (luz arriba-izquierda, bordes más oscuros)
+  function dotShade(rows, r, c) {
+    const k = rows[r][c];
+    const at = (rr, cc) => (rr >= 0 && rr < 16 && cc >= 0 && cc < 14 ? rows[rr][cc] : '.');
+    let v = 1.1 - (c - 6.5) * 0.035 - r * 0.006;
+    if (at(r, c - 1) === '.' || at(r, c + 1) === '.') v *= 0.82;
+    if (at(r - 1, c) === '.') v *= 1.06;
+    if (at(r + 1, c) !== k && at(r + 1, c) !== '.') v *= 0.9;
+    return v;
+  }
+  function playerShadow(put) {
+    if (!put.shade) return;
+    const k = 0.6 + st.night * 0.2;
+    for (let i = -3; i <= 3; i++) put.shade(st.x + i, st.y + 1, Math.abs(i) > 2 ? (1 + k) / 2 : k);
+  }
+  let pendingPlayer = null;
+  // En ASCII: dentro del frame solo se vacían las celdas que ocupa (para que no se mezclen
+  // con la hierba) y se guarda la luz de cada celda; el dibujo fino se hace después.
+  function prepPlayerAscii(put, glow) {
+    const rows = playerRows(), baseY = st.y + 0.6, x0 = st.x - 3, y0 = st.y - 7;
+    const light = [], vis = [];
+    for (let cy = 0; cy < 8; cy++)
+      for (let cx = 0; cx < 7; cx++) {
+        let any = false;
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) if (rows[cy * 2 + dy][cx * 2 + dx] !== '.') any = true;
+        const z = put.z ? put.z(x0 + cx, y0 + cy) : -1e9;
+        const ok = z <= baseY;
+        vis.push(ok);
+        light.push(put.light(x0 + cx, y0 + cy));
+        if (any && ok) put.clear(x0 + cx, y0 + cy, 0.55);
+      }
+    pendingPlayer = { rows, light, vis, glow, x0, y0 };
+  }
+  function drawPlayerFine(view) {
+    const P = pendingPlayer; pendingPlayer = null;
+    if (!P) return;
+    const hw = CW / 2, hh = CH / 2;
+    const ox = view.offX + (P.x0 - view.gx0) * CW, oy = view.offY + (P.y0 - view.gy0) * CH;
+    ctx.save();
+    ctx.font = `700 ${Math.round(hh * 0.98)}px ${E.FONT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let r = 0; r < 16; r++)
+      for (let c = 0; c < 14; c++) {
+        const k = P.rows[r][c]; if (k === '.') continue;
+        const ci = (r >> 1) * 7 + (c >> 1);
+        if (!P.vis[ci]) continue;
+        const L = P.light[ci], col = F_PAL[k], v = dotShade(P.rows, r, c);
+        const emis = k === 'L' && P.glow;
+        const lr = emis ? 1.3 : clamp(L[0], 0.42, 1.25), lg = emis ? 1.2 : clamp(L[1], 0.42, 1.2), lb = emis ? 1 : clamp(L[2], 0.46, 1.2);
+        const R8 = Math.min(255, col[0] * v * lr * 255) | 0, G8 = Math.min(255, col[1] * v * lg * 255) | 0, B8 = Math.min(255, col[2] * v * lb * 255) | 0;
+        const x = ox + c * hw, y = oy + r * hh;
+        // respaldo tenue del mismo color: da cuerpo sin bloques sólidos
+        ctx.fillStyle = `rgba(${R8 >> 1},${G8 >> 1},${B8 >> 1},0.55)`;
+        ctx.fillRect(x, y, hw + 0.5, hh + 0.5);
+        let ch = F_CH[k];
+        if (!ch) {
+          const rp = MRAMP[k] || '+x#', tt = (v - 0.72) / 0.48 + (((r * 7 + c * 3) % 3) - 1) * 0.08;
+          ch = rp[Math.max(0, Math.min(rp.length - 1, Math.floor(tt * rp.length)))];
         }
-        const col = PX_PAL[k], mode = k === 'L' && glow ? 2 : k === 'O' ? 0 : 1;
-        // volumen: luz desde arriba a la izquierda y borde inferior de cada zona más oscuro
-        const below = at(r + 1, c), edge = below !== k && below !== '.' && k !== 'O' && k !== 'L' ? 0.86 : 1;
-        const vol = k === 'O' || k === 'L' || k === 'e' ? 1 : (1.08 - (c - 5.5) * 0.03) * edge;
-        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
-          const sh = vol * (dy === 0 && dx === 0 && (k === 'H' || k === 'C' || k === 'j') ? 1.08 : 1);
-          put.px(sx0 + c * 2 + dx, sy0 + r * 2 + dy, col[0] * sh, col[1] * sh, col[2] * sh, baseY, mode);
+        if (emis) { ctx.shadowColor = 'rgba(255,200,110,0.9)'; ctx.shadowBlur = hw * 3; }
+        ctx.fillStyle = `rgb(${R8},${G8},${B8})`;
+        ctx.fillText(ch, x + hw / 2, y + hh / 2 + hh * 0.04);
+        if (emis) ctx.shadowBlur = 0;
+      }
+    ctx.restore();
+  }
+  // En pixel art: el mismo dibujo, cada punto = 1×2 subpíxeles, con contorno oscuro.
+  function drawPlayerPixel(put, glow) {
+    const rows = playerRows(), baseY = st.y + 0.6, sx0 = (st.x - 3) * 2, sy0 = (st.y - 7) * 4;
+    const at = (r, c) => (r >= 0 && r < 16 && c >= 0 && c < 14 ? rows[r][c] : '.');
+    for (let r = -1; r <= 16; r++)
+      for (let c = -1; c <= 14; c++) {
+        let k = at(r, c), col, mode = 1, v = 1;
+        if (k === '.') {
+          if (at(r - 1, c) === '.' && at(r + 1, c) === '.' && at(r, c - 1) === '.' && at(r, c + 1) === '.') continue;
+          col = [0.07, 0.05, 0.06]; mode = 0;
+        } else { col = F_PAL[k]; v = k === 'L' ? 1 : dotShade(rows, r, c); if (k === 'L' && glow) mode = 2; }
+        for (let dy = 0; dy < 2; dy++) {
+          const sh = v * (dy === 0 ? 1.04 : 0.97);
+          put.px(sx0 + c, sy0 + r * 2 + dy, col[0] * sh, col[1] * sh, col[2] * sh, baseY, mode);
         }
       }
+  }
+  function lanternPos() {
+    const [lc, lr] = F_LANTERN[st.dir];
+    return { x: st.x - 3 + lc / 2, y: st.y - 7 + (lr + 1) / 2 };
   }
   function drawPlayer(put) {
     const glow = st.night > 0.4;
     playerShadow(put);
-    if (st.pixel) drawPlayerPixel(put, glow); else drawPlayerAscii(put, glow);
+    if (st.pixel) drawPlayerPixel(put, glow); else prepPlayerAscii(put, glow);
   }
 
   /* ---------------- gato del banco y patos del lago ---------------- */
@@ -577,7 +548,7 @@
       if (st.lpx === undefined || Math.abs(st.lpx - tx) > 12 || Math.abs(st.lpy - ty) > 12) { st.lpx = tx; st.lpy = ty; }
       const kk = Math.min(1, (st.dtR || 0.016) * 9);
       st.lpx += (tx - st.lpx) * kk; st.lpy += (ty - st.lpy) * kk;
-      lightsFrame.push({ x: st.lpx, y: st.lpy, r: 32, c: [1, 0.72, 0.38], i: (1.04 + Math.sin(t * 6) * 0.025) * night });
+      lightsFrame.push({ x: st.lpx, y: st.lpy, r: 30, c: [1, 0.72, 0.38], i: (1.04 + Math.sin(t * 6) * 0.025) * night });
     }
     if (night > 0.3) for (const f of fireflies) {
       if (f.x < vx0 || f.x > vx1 || f.y < vy0 || f.y > vy1) continue;
@@ -647,6 +618,7 @@
         put(Math.floor(d.x) + 1, Math.floor(d.y) - 1, '/', 0.35, 0.42, 0.6, undefined, 1);
       }
     }, { ambient: amb, night, pixel: st.pixel });
+    drawPlayerFine(view);
     drawOverlay(view);
   }
 
@@ -684,7 +656,7 @@
       const nm = (P.name || '').split(' ')[0];
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
-      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 12.6) * CH - oy);
+      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.6) * CH - oy);
       // etiquetas de los objetos interactivos: siempre se sabe qué es cada cosa
       ctx.font = `700 ${Math.round(fs * 0.78)}px ${E.FONT}`;
       for (const o of world.objects) {

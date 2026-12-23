@@ -224,6 +224,14 @@
       // put.px: subpíxel (2×4 por celda) para sprites de pixel art
       put.px = (sx, sy, r, g, b, baseY, mode) => pxList.push(sx, sy, r, g, b, baseY, mode);
       put.light = (wx, wy) => { const i = wx - gx0, j = wy - gy0; if (i < 0 || j < 0 || i >= cols || j >= rows) return [0, 0, 0]; const p = j * cols + i; return [LR[p], LG[p], LB[p]]; };
+      put.z = (wx, wy) => { const i = wx - gx0, j = wy - gy0; return i < 0 || j < 0 || i >= cols || j >= rows ? -1e9 : Z[j * cols + i]; };
+      // put.clear: quita el carácter de la celda y oscurece su fondo (para dibujar encima)
+      put.clear = (wx, wy, f) => {
+        const i = wx - gx0, j = wy - gy0;
+        if (i < 0 || j < 0 || i >= cols || j >= rows) return;
+        const p = j * cols + i, q = p * 4;
+        CI[p] = 0; bg[q] *= f; bg[q + 1] *= f; bg[q + 2] *= f; bl[q] = bl[q + 1] = bl[q + 2] = 0;
+      };
       put.shade = (wx, wy, f) => {
         const i = wx - gx0, j = wy - gy0;
         if (i < 0 || j < 0 || i >= cols || j >= rows) return;
