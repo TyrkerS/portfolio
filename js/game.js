@@ -66,7 +66,7 @@
     if (st.mode === 'intro') {
       const a = st.t * 0.06;
       fx = world.cx + Math.cos(a) * 60; fy = world.cy - 10 + Math.sin(a * 1.3) * 22;
-    } else { fx = st.x + 0.5; fy = st.y - 4; }
+    } else { fx = (st.vx === undefined ? st.x : st.vx) + 0.5; fy = (st.vy === undefined ? st.y : st.vy) - 4; }
     const vw = canvas.width, vh = canvas.height;
     let x = fx * CW - vw / 2, y = fy * CH - vh / 2;
     const ww = W * CW, wh = H * CH;
@@ -213,7 +213,7 @@
   /* ---------------- actualización ---------------- */
   function update(dt) {
     st.t += dt; st.dtR = dt;
-    if (st.moving > 0) st.wph = (st.wph || 0) + dt * (st.run ? 13 : 10);
+    updateAnim(dt);
     updateBirds(dt); updateDucks(dt);
     st.night += clamp(st.nightT - st.night, -dt * 0.7, dt * 0.7);
     document.body.classList.toggle('day', st.night < 0.5);
@@ -296,123 +296,172 @@
   }
 
   /* ---------------- personaje: cuerpo 3D sencillo convertido en caracteres ----------------
-     Como en los juegos ASCII "realistas": el cuerpo se modela con cápsulas y elipsoides
-     (cabeza, cuello, torso, brazos, piernas, botas…), se ilumina de verdad (sol de día, el
-     farol de noche) y cada punto se convierte en un carácter diminuto según la luz que recibe.
-     Ocupa 7×8 celdas; cada celda lleva 3×3 caracteres (21×24 en total). */
-  const FIG_C = 21, FIG_R = 24, FIG_SX = 1 / 3, FIG_SY = ASPECT / 3; // unidades = ancho de celda
+     El cuerpo se modela con cápsulas y elipsoides, se ilumina (sol de día, farol de noche),
+     con sombras de contacto entre piezas y brillos, y cada punto se convierte en un carácter
+     diminuto según la luz que recibe. Ocupa 7×8 celdas, con 3×4 caracteres por celda.
+     Se desliza entre celdas (posición visual suave) y el paso va ligado a la distancia. */
+  const FIG_C = 21, FIG_R = 32, FIG_SX = 1 / 3, FIG_SY = ASPECT / 4; // unidades = ancho de celda
   const RAMP = " .`:-=+*cxoa#%&@";
   const MAT = {
-    skin: [0.86, 0.64, 0.5], hair: [0.3, 0.19, 0.12], jacket: [0.62, 0.36, 0.2], shirt: [0.82, 0.8, 0.74],
-    pants: [0.27, 0.33, 0.48], boots: [0.24, 0.17, 0.12], belt: [0.18, 0.13, 0.1], buckle: [0.85, 0.72, 0.38],
-    bag: [0.42, 0.3, 0.18], eye: [0.08, 0.07, 0.08], lips: [0.62, 0.36, 0.32], lamp: [1, 0.8, 0.45], metal: [0.35, 0.35, 0.38]
+    skin: [0.86, 0.64, 0.5], skinD: [0.7, 0.48, 0.38], hair: [0.5, 0.33, 0.21], jacket: [0.62, 0.36, 0.2], collar: [0.52, 0.29, 0.16],
+    cuff: [0.46, 0.26, 0.14], shirt: [0.82, 0.8, 0.74], pants: [0.27, 0.33, 0.48], seam: [0.2, 0.25, 0.37], boots: [0.24, 0.17, 0.12],
+    sole: [0.1, 0.08, 0.07], belt: [0.18, 0.13, 0.1], buckle: [0.85, 0.72, 0.38], bag: [0.42, 0.3, 0.18], strap: [0.2, 0.15, 0.11],
+    eye: [0.08, 0.07, 0.08], lips: [0.66, 0.38, 0.33], lamp: [1, 0.8, 0.45], metal: [0.35, 0.35, 0.38], pocket: [0.48, 0.27, 0.15]
   };
-  // construye las piezas del cuerpo para una dirección y fase de paso
-  function figure(dir, ph, moving) {
-    const P = [], cx = 3.5, sw = moving ? Math.sin(ph) : 0, bob = moving ? Math.abs(Math.cos(ph)) * 0.14 : 0;
+  const SHINY = { hair: 0.35, boots: 0.45, metal: 0.6, buckle: 0.8, bag: 0.15, eye: 0.9 };
+  // construye las piezas del cuerpo. A: estado de animación {ph, amp, breath, lean}
+  function figure(dir, A) {
+    const P = [], cx = 3.5, sw = Math.sin(A.ph) * A.amp, bob = Math.abs(Math.cos(A.ph)) * 0.16 * A.amp;
+    const br = A.breath, lean = A.lean;
     const Y = (v) => v - 0.4 - bob;
-    const cap = (ax, ay, bx, by, r, m, dk) => P.push({ k: 0, ax, ay, bx, by, r, m, dk: dk || 1 });
-    const ell = (x, y, rx, ry, m, dk) => P.push({ k: 1, ax: x, ay: y, rx, ry, m, dk: dk || 1 });
+    // el tronco se inclina al correr: desplazamiento horizontal según la altura
+    const L = (x, y) => x + lean * Math.max(0, (7.4 - y) / 6);
+    const cap = (ax, ay, bx, by, r, m, dk, tag) => P.push({ k: 0, ax: L(ax, ay), ay, bx: L(bx, by), by, r, m, dk: dk || 1, tag });
+    const ell = (x, y, rx, ry, m, dk, tag) => P.push({ k: 1, ax: L(x, y), ay: y, rx, ry, m, dk: dk || 1, tag });
     let lamp;
     if (dir === 'down' || dir === 'up') {
-      const back = dir === 'up';
+      const back = dir === 'up', sway = sw * 0.07;
       for (const s of [-1, 1]) {
-        const k = s * sw * (back ? -1 : 1), hx = cx + s * 0.5;
-        const lift = Math.max(0, -k) * 0.7, fwd = Math.max(0, k) * 0.25;
-        const kneeY = Y(10.9) - lift * 0.4 + fwd * 0.4, footY = Y(14.2) - lift + fwd;
-        cap(hx, Y(7.7), hx + s * 0.03, kneeY, 0.5, 'pants');
-        cap(hx + s * 0.03, kneeY, hx + s * 0.04, footY - 0.35, 0.41, 'pants');
-        ell(hx + s * 0.06, footY, 0.47, 0.32, 'boots');
+        const k = s * sw * (back ? -1 : 1), hx = cx + s * 0.5 + sway;
+        const lift = Math.max(0, -k) * 0.75, fwd = Math.max(0, k) * 0.28;
+        const kneeY = Y(10.9) - lift * 0.45 + fwd * 0.4, footY = Y(14.2) - lift + fwd;
+        cap(hx, Y(7.7), hx + s * 0.03, kneeY, 0.5, 'pants', 1, 'thigh');
+        cap(hx + s * 0.03, kneeY, hx + s * 0.04, footY - 0.35, 0.41, 'pants', 1, 'shin');
+        ell(hx + s * 0.06, footY, 0.47, 0.32, 'boots', 1, 'boot');
       }
-      if (back) ell(cx, Y(5.3), 0.8, 1.25, 'bag');
-      cap(cx - 0.45, Y(7.35), cx + 0.45, Y(7.35), 0.66, 'pants');
-      cap(cx, Y(4.2), cx, Y(6.95), 1.02, 'jacket');
-      cap(cx - 1.0, Y(3.85), cx + 1.0, Y(3.85), 0.52, 'jacket');
-      if (back) { cap(cx - 0.55, Y(3.7), cx - 0.45, Y(5.4), 0.13, 'belt'); cap(cx + 0.55, Y(3.7), cx + 0.45, Y(5.4), 0.13, 'belt'); ell(cx, Y(5.4), 0.78, 1.15, 'bag'); }
-      cap(cx, Y(2.7), cx, Y(3.4), 0.32, 'skin');
-      ell(cx, Y(1.75), 0.8, 1.02, back ? 'hair' : 'head');
+      if (back) ell(cx + sway, Y(5.3), 0.8, 1.25, 'bag');
+      cap(cx - 0.45 + sway, Y(7.35), cx + 0.45 + sway, Y(7.35), 0.66, 'pants', 1, 'hip');
+      cap(cx + sway * 0.5, Y(4.2) - br, cx + sway, Y(6.95), 1.02 + br * 0.4, 'jacket', 1, 'torso');
+      cap(cx - 1.0, Y(3.85) - br, cx + 1.0, Y(3.85) - br, 0.52, 'jacket', 1, 'shoulder');
+      if (back) { ell(cx + sway, Y(5.4), 0.78, 1.15, 'bag', 1, 'bag'); }
+      cap(cx, Y(2.7) - br, cx, Y(3.4) - br, 0.32, 'skin', 1, 'neck');
+      ell(cx - 0.8, Y(1.95) - br, 0.16, 0.24, 'skinD', 1, 'ear'); ell(cx + 0.8, Y(1.95) - br, 0.16, 0.24, 'skinD', 1, 'ear');
+      ell(cx, Y(1.75) - br, 0.8, 1.02, back ? 'hair' : 'head', 1, 'head');
       for (const s of [-1, 1]) {
-        const k = -s * sw * 0.3, sx = cx + s * 1.36;
-        const ex = cx + s * 1.5, ey = Y(6.1) + k * 0.15, hxp = cx + s * 1.55, hy = Y(8.15) + k * 0.4;
-        cap(sx, Y(3.95), ex, ey, 0.36, 'jacket');
-        cap(ex, ey, hxp, hy, 0.31, 'jacket');
-        ell(hxp, hy + 0.34, 0.28, 0.3, 'skin');
-        if (s === 1) lamp = { x: hxp + 0.05, y: hy + 1.05 };
+        const k = -s * sw * (back ? -1 : 1), sx = cx + s * 1.36;
+        // brazo que va hacia delante: el codo se dobla y la mano sube
+        const fwdA = Math.max(0, k), ex = cx + s * 1.5, ey = Y(6.1) - br - fwdA * 0.25 + Math.max(0, -k) * 0.1;
+        const hxp = cx + s * (1.55 - fwdA * 0.12), hy = Y(8.15) - fwdA * 0.75 + Math.max(0, -k) * 0.15;
+        cap(sx, Y(3.95) - br, ex, ey, 0.36, 'jacket', 1, 'upper');
+        cap(ex, ey, hxp, hy, 0.31, 'jacket', 1, 'fore');
+        ell(hxp, hy + 0.34, 0.28, 0.3, 'skin', 1, 'hand');
+        if (s === 1) lamp = { x: hxp + 0.05, y: hy + 1.15 };
       }
     } else {
       // de perfil (mirando a la derecha; la izquierda se refleja)
       const leg = (a, dk) => {
-        const hx = cx - 0.05, hy = Y(7.5), L1 = 3.35, L2 = 3.25, bend = Math.max(0, -a) * 0.9;
+        const hx = cx - 0.05, hy = Y(7.5), L1 = 3.35, L2 = 3.25, bend = Math.max(0, -a) * 1.0 + 0.04;
         const kx = hx + Math.sin(a) * L1, ky = hy + Math.cos(a) * L1;
         const fx = kx + Math.sin(a - bend) * L2, fy = ky + Math.cos(a - bend) * L2;
-        cap(hx, hy, kx, ky, 0.52, 'pants', dk); cap(kx, ky, fx, fy - 0.2, 0.41, 'pants', dk);
-        ell(fx + 0.24, fy + 0.12, 0.56, 0.31, 'boots', dk);
+        cap(hx, hy, kx, ky, 0.52, 'pants', dk, 'thigh'); cap(kx, ky, fx, fy - 0.2, 0.41, 'pants', dk, 'shin');
+        // el pie se mantiene plano al apoyar y apunta hacia abajo al despegar
+        const toe = a < -0.15 ? 0.14 : 0.24;
+        ell(fx + toe, fy + 0.12, 0.56, 0.31, 'boots', dk, 'boot');
       };
       const arm = (a, dk, front) => {
-        const sx = cx + 0.05, sy = Y(3.95), L1 = 2.2, L2 = 2.0, bend = Math.max(0, a) * 0.6 + 0.1;
+        const sx = cx + 0.05, sy = Y(3.95) - br, L1 = 2.2, L2 = 2.0, bend = Math.max(0, a) * 0.9 + 0.12;
         const ex = sx + Math.sin(a) * L1, ey = sy + Math.cos(a) * L1;
         const hx = ex + Math.sin(a + bend) * L2, hy = ey + Math.cos(a + bend) * L2;
-        cap(sx, sy, ex, ey, 0.36, 'jacket', dk); cap(ex, ey, hx, hy, 0.31, 'jacket', dk);
-        ell(hx + 0.05, hy + 0.3, 0.27, 0.3, 'skin', dk);
-        if (front) lamp = { x: hx + 0.15, y: hy + 1.0 };
+        cap(sx, sy, ex, ey, 0.36, 'jacket', dk, 'upper'); cap(ex, ey, hx, hy, 0.31, 'jacket', dk, 'fore');
+        ell(hx + 0.05, hy + 0.3, 0.27, 0.3, 'skin', dk, 'hand');
+        if (front) lamp = { x: hx + 0.15, y: hy + 1.1 };
       };
-      leg(-sw * 0.42, 0.62);
-      arm(sw * 0.4, 0.62, false);
-      ell(cx - 1.0, Y(5.2), 0.58, 1.15, 'bag');
-      ell(cx, Y(7.35), 0.72, 0.62, 'pants');
-      cap(cx, Y(4.2), cx + 0.08, Y(6.95), 0.98, 'jacket');
-      cap(cx, Y(2.7), cx + 0.08, Y(3.4), 0.31, 'skin');
-      ell(cx + 0.08, Y(1.75), 0.8, 1.02, 'head');
-      ell(cx + 0.86, Y(1.98), 0.16, 0.17, 'skin');
-      leg(sw * 0.42, 1);
-      arm(-sw * 0.4, 1, true);
+      leg(-sw * 0.5, 0.6);
+      arm(sw * 0.45, 0.6, false);
+      ell(cx - 1.0, Y(5.2) - br, 0.58, 1.15, 'bag', 1, 'bag');
+      ell(cx, Y(7.35), 0.72, 0.62, 'pants', 1, 'hip');
+      cap(cx, Y(4.2) - br, cx + 0.08, Y(6.95), 0.98 + br * 0.4, 'jacket', 1, 'torso');
+      cap(cx, Y(2.7) - br, cx + 0.08, Y(3.4) - br, 0.31, 'skin', 1, 'neck');
+      ell(cx + 0.08, Y(1.75) - br, 0.8, 1.02, 'head', 1, 'head');
+      ell(cx - 0.05, Y(1.92) - br, 0.17, 0.25, 'skinD', 1, 'ear');
+      ell(cx + 0.86, Y(1.98) - br, 0.16, 0.17, 'skin', 1, 'nose');
+      leg(sw * 0.5, 1);
+      arm(-sw * 0.45, 1, true);
     }
-    if (lamp) { cap(lamp.x, lamp.y - 0.75, lamp.x, lamp.y - 0.35, 0.06, 'metal'); ell(lamp.x, lamp.y, 0.34, 0.46, 'lamp'); }
-    return { P, lamp, cx };
+    if (lamp) {
+      const swing = Math.sin(A.ph * 2) * 0.12 * A.amp;
+      cap(lamp.x, lamp.y - 0.85, lamp.x + swing, lamp.y - 0.45, 0.06, 'metal');
+      cap(lamp.x + swing - 0.2, lamp.y - 0.42, lamp.x + swing + 0.2, lamp.y - 0.42, 0.08, 'metal');
+      ell(lamp.x + swing, lamp.y, 0.32, 0.44, 'lamp');
+      cap(lamp.x + swing - 0.2, lamp.y + 0.46, lamp.x + swing + 0.2, lamp.y + 0.46, 0.08, 'metal');
+      lamp = { x: lamp.x + swing, y: lamp.y };
+    }
+    return { P, lamp, cx, bob, br, lean };
   }
-  // devuelve [material, normal x, y, z, oscurecido] del punto (x,y) o null
+  // pieza visible en (x,y): [pieza, nx, ny, nz, t, oclusión]
   function hitFig(F, x, y) {
-    for (let i = F.P.length - 1; i >= 0; i--) {
-      const p = F.P[i];
+    const P = F.P;
+    for (let i = P.length - 1; i >= 0; i--) {
+      const p = P[i];
+      let dx, dy, t = 0;
       if (p.k === 0) {
         const vx = p.bx - p.ax, vy = p.by - p.ay, l2 = vx * vx + vy * vy || 1e-6;
-        const t = Math.max(0, Math.min(1, ((x - p.ax) * vx + (y - p.ay) * vy) / l2));
-        const dx = (x - p.ax - vx * t) / p.r, dy = (y - p.ay - vy * t) / p.r, d2 = dx * dx + dy * dy;
-        if (d2 < 1) return [p.m, dx, dy, Math.sqrt(1 - d2), p.dk];
-      } else {
-        const dx = (x - p.ax) / p.rx, dy = (y - p.ay) / p.ry, d2 = dx * dx + dy * dy;
-        if (d2 < 1) return [p.m, dx, dy, Math.sqrt(1 - d2), p.dk];
+        t = Math.max(0, Math.min(1, ((x - p.ax) * vx + (y - p.ay) * vy) / l2));
+        dx = (x - p.ax - vx * t) / p.r; dy = (y - p.ay - vy * t) / p.r;
+      } else { dx = (x - p.ax) / p.rx; dy = (y - p.ay) / p.ry; }
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= 1) continue;
+      // sombra de contacto: piezas que están delante y muy cerca oscurecen este punto
+      let ao = 1;
+      for (let j = i + 1; j < P.length; j++) {
+        const q = P[j];
+        if (q.m === 'lamp' || q.m === 'metal') continue;
+        let d;
+        if (q.k === 0) {
+          const vx = q.bx - q.ax, vy = q.by - q.ay, l2 = vx * vx + vy * vy || 1e-6;
+          const tt = Math.max(0, Math.min(1, ((x - q.ax) * vx + (y - q.ay) * vy) / l2));
+          d = Math.hypot(x - q.ax - vx * tt, y - q.ay - vy * tt) - q.r;
+        } else d = (Math.hypot((x - q.ax) / q.rx, (y - q.ay) / q.ry) - 1) * Math.min(q.rx, q.ry);
+        if (d < 0.3) ao = Math.min(ao, 0.55 + 0.45 * Math.max(0, d) / 0.3);
       }
+      return [p, dx, dy, Math.sqrt(1 - d2), t, ao];
     }
     return null;
   }
-  // material y luz de un punto → [r,g,b, brillo 0..1+] (sin luz de escena)
-  function shadeFig(F, x, y, dir, night) {
+  function shadeFig(F, x, y, dir, night, blink) {
     const h = hitFig(F, x, y);
     if (!h) return null;
-    let [m, nx, ny, nz, dk] = h;
-    const cx = F.cx, Y0 = 1.75 - 0.4;
-    // rasgos: pelo sobre la cabeza, ojos, cejas, boca, camiseta, cinturón
-    if (m === 'head') {
-      const side = dir === 'right' || dir === 'left';
-      const fx = side ? (dir === 'right' ? x - cx : cx - x) : 0;
-      const hy = y - Y0 - (F.bob || 0);
-      if (hy < -0.34 || (side ? fx < 0.08 : Math.abs(x - cx) > 0.64 && hy < 0.4)) m = 'hair';
+    const [p, nx, ny, nz, t, ao] = h;
+    let m = p.m, vmul = 1;
+    const cx = F.cx + F.lean * Math.max(0, (7.4 - y) / 6), side = dir === 'right';
+    if (p.tag === 'head') {
+      const fx = x - cx, hy = y - (1.35 - F.bob - F.br);
+      const hairline = -0.3 + 0.1 * Math.sin(x * 9.5) + (side ? 0 : Math.abs(fx) * 0.12);
+      if (hy < hairline || (side ? fx < 0.1 - hy * 0.15 : Math.abs(fx) > 0.64 && hy < 0.45)) m = 'hair';
       else if (side) {
-        if (Math.abs(fx - 0.45) < 0.12 && Math.abs(hy) < 0.09) m = 'eye';
+        if (Math.abs(fx - 0.48) < 0.12 && Math.abs(hy) < 0.09) m = blink ? 'skinD' : 'eye';
+        else if (Math.abs(fx - 0.48) < 0.16 && Math.abs(hy + 0.22) < 0.06) m = 'hair';
+        else if (fx > 0.45 && Math.abs(hy - 0.58) < 0.06) m = 'lips';
         else m = 'skin';
       } else {
-        const ex = Math.abs(x - cx);
-        if (Math.abs(ex - 0.32) < 0.13 && Math.abs(hy) < 0.09) m = 'eye';
+        const ex = Math.abs(fx);
+        if (Math.abs(ex - 0.32) < 0.13 && Math.abs(hy) < 0.09) m = blink ? 'skinD' : 'eye';
         else if (Math.abs(ex - 0.32) < 0.17 && Math.abs(hy + 0.22) < 0.06) m = 'hair';
-        else if (ex < 0.22 && Math.abs(hy - 0.56) < 0.07) m = 'lips';
-        else m = 'skin';
+        else if (ex < 0.22 && Math.abs(hy - 0.58) < 0.07) m = 'lips';
+        else { m = 'skin'; if (fx > 0 && fx < 0.14 && hy > 0.12 && hy < 0.42) vmul = 0.8; if (hy > 0.75) vmul *= 0.85; }
       }
-    }
-    if (m === 'jacket' && dir === 'down' && Math.abs(x - cx) < 0.24 && y > 3.3 && y < 6.5) m = 'shirt';
-    if ((m === 'jacket' || m === 'pants') && y > 6.5 && y < 6.85 && dir !== 'up' + 'x') m = Math.abs(x - cx) < 0.16 && dir === 'down' ? 'buckle' : 'belt';
-    if (m === 'lamp') return [MAT.lamp[0], MAT.lamp[1], MAT.lamp[2], night > 0.4 ? 1.35 : 0.85, 1];
-    // luz: de día el sol (arriba-izquierda); de noche el farol (al lado de la mano)
+    } else if (p.tag === 'neck') vmul = 0.78;
+    else if (p.tag === 'torso' || p.tag === 'shoulder') {
+      const fx = x - cx;
+      if (dir === 'down') {
+        const neckV = Math.abs(fx) < 0.42 - (y - 3.3) * 0.25;
+        if (Math.abs(fx) < 0.24 && y > 3.3 && y < 6.5) m = 'shirt';
+        else if (neckV && y < 4.3) m = 'shirt';
+        else if (Math.abs(fx) < 0.55 && y < 4.6 + Math.abs(fx) * 0.5 && y > 3.3) m = 'collar';
+        else if (Math.abs(Math.abs(fx) - 0.62) < 0.1 && y < 5.6) m = 'strap';
+        else if (Math.abs(fx) > 0.4 && Math.abs(fx) < 0.85 && Math.abs(y - 5.75) < 0.07) m = 'pocket';
+      } else if (dir === 'up') { if (Math.abs(Math.abs(fx) - 0.55) < 0.12 && y < 5.0) m = 'strap'; }
+      else if (Math.abs(fx - 0.15) < 0.09 && y < 5.3) m = 'strap';
+      if (y > 6.45 && y < 6.8) m = Math.abs(fx) < 0.16 && dir === 'down' ? 'buckle' : 'belt';
+    } else if (p.tag === 'hip') { if (y < 6.8) m = 'belt'; }
+    else if (p.tag === 'fore' && t > 0.86) m = 'cuff';
+    else if (p.tag === 'thigh' || p.tag === 'shin') {
+      if (Math.abs(nx - (side ? 0 : 0.45)) < 0.12) m = 'seam';
+      if (p.tag === 'shin' && t < 0.12) vmul = 1.1;
+    } else if (p.tag === 'boot' && ny > 0.45) m = 'sole';
+    else if (p.tag === 'bag' && Math.abs(ny + 0.1) < 0.08) m = 'strap';
+    if (m === 'lamp') return [MAT.lamp[0], MAT.lamp[1], MAT.lamp[2], night > 0.4 ? 1.4 : 0.9, 1];
+    // luz: sol arriba-izquierda de día; de noche el farol
     let lx = -0.45, ly = -0.6, lz = 0.66;
     if (F.lamp && night > 0.05) {
       let ax = F.lamp.x - x, ay = F.lamp.y - y, az = 1.1;
@@ -420,80 +469,116 @@
       lx = lx * (1 - night) + ax * night; ly = ly * (1 - night) + ay * night; lz = lz * (1 - night) + az * night;
       const ll = Math.hypot(lx, ly, lz); lx /= ll; ly /= ll; lz /= ll;
     }
-    const dif = Math.max(0, nx * lx + ny * ly + nz * lz);
-    const rim = Math.pow(1 - nz, 3) * 0.25;
-    let v = (0.16 + dif * 0.92 + rim) * dk;
-    // texturas: mechones, tejido, pliegues del pantalón
-    if (m === 'hair') v *= 0.72 + 0.28 * Math.abs(Math.sin(x * 11 + y * 3.2));
+    const nd = nx * lx + ny * ly + nz * lz, dif = Math.max(0, nd);
+    // brillo especular (Blinn): vista frontal (0,0,1)
+    let hx = lx, hy2 = ly, hz = lz + 1; const hl = Math.hypot(hx, hy2, hz); hx /= hl; hy2 /= hl; hz /= hl;
+    const spec = Math.pow(Math.max(0, nx * hx + ny * hy2 + nz * hz), 18) * (SHINY[m] || 0.06);
+    const rim = Math.pow(1 - nz, 3) * 0.22;
+    let v = (0.14 + dif * 0.9 + rim) * p.dk * ao * vmul + spec;
+    if (m === 'hair') v *= 0.7 + 0.3 * Math.abs(Math.sin(x * 12 + y * 3.4));
     else if (m === 'jacket') v *= 0.95 + 0.05 * Math.sin(x * 6 + y * 0.8);
     else if (m === 'pants') v *= 0.9 + 0.1 * Math.sin(y * 5 + x * 2);
-    else if (m === 'eye') v = 0.15;
-    const c = MAT[m] || MAT.jacket;
+    else if (m === 'eye') v = 0.12 + spec;
+    let c = MAT[m] || MAT.jacket;
+    // piel: tono más cálido en la zona de transición luz-sombra
+    if (m === 'skin' && nd > -0.1 && nd < 0.3) c = [c[0] * 1.04, c[1] * 0.95, c[2] * 0.9];
     return [c[0], c[1], c[2], v, 0];
   }
   function playerShadow(put) {
     if (!put.shade) return;
-    const k = 0.55 + st.night * 0.2;
-    for (let i = -2; i <= 2; i++) put.shade(st.x + i, st.y + 1, Math.abs(i) > 1 ? (1 + k) / 2 : k);
+    const k = 0.55 + st.night * 0.2, x = Math.round(st.vx), y = Math.round(st.vy);
+    for (let i = -2; i <= 2; i++) put.shade(x + i, y + 1, Math.abs(i) > 1 ? (1 + k) / 2 : k);
+  }
+  function animState() {
+    return { ph: st.wph || 0, amp: st.wamp || 0, breath: Math.sin(st.t * 2.1) * 0.05 * (1 - (st.wamp || 0)), lean: (st.lean || 0) };
   }
   function curFigure() {
-    const dir = st.dir, F = figure(dir === 'left' ? 'right' : dir, st.wph || 0, st.moving > 0);
-    F.bob = st.moving > 0 ? Math.abs(Math.cos(st.wph || 0)) * 0.14 : 0;
+    const dir = st.dir, F = figure(dir === 'left' ? 'right' : dir, animState());
     F.mirror = dir === 'left';
+    F.blink = (st.t % 3.7) < 0.12;
     return F;
   }
   const figX = (F, x) => (F.mirror ? 7 - x : x);
+  // actualiza la posición visual (suave) y la animación de paso
+  function updateAnim(dt) {
+    if (st.vx === undefined || Math.abs(st.vx - st.x) > 4 || Math.abs(st.vy - st.y) > 4) { st.vx = st.x; st.vy = st.y; }
+    const k = Math.min(1, dt * 16), ox = st.vx, oy = st.vy;
+    st.vx += (st.x - st.vx) * k; st.vy += (st.y - st.vy) * k;
+    const dist = Math.hypot(st.vx - ox, (st.vy - oy) * ASPECT);
+    const speed = dist / Math.max(1e-4, dt);
+    st.wph = (st.wph || 0) + dist * (st.run ? 0.46 : 0.56);
+    const target = speed > 2 ? 1 : 0;
+    st.wamp = (st.wamp || 0) + (target - (st.wamp || 0)) * Math.min(1, dt * (target ? 10 : 6));
+    const lt = st.run && speed > 2 ? 0.45 : speed > 2 ? 0.12 : 0;
+    st.lean = (st.lean || 0) + (lt - (st.lean || 0)) * Math.min(1, dt * 8);
+  }
+  const figCv = document.createElement('canvas'); figCv.width = FIG_C; figCv.height = FIG_R;
+  const figCtx = figCv.getContext('2d'), figImg = figCtx.createImageData(FIG_C, FIG_R);
   let pendingPlayer = null;
-  // ASCII: dentro del frame solo se vacían las celdas que ocupa y se guarda su luz
+  // ASCII: dentro del frame se vacían las celdas que ocupa y se guarda su luz
   function prepPlayerAscii(put, glow) {
-    const F = curFigure(), x0 = st.x - 3, y0 = st.y - 7, baseY = st.y + 0.6;
-    const light = [], vis = [];
-    for (let cy = 0; cy < 8; cy++)
-      for (let cx = 0; cx < 7; cx++) {
-        const z = put.z ? put.z(x0 + cx, y0 + cy) : -1e9;
-        const ok = z <= baseY;
-        vis.push(ok); light.push(put.light(x0 + cx, y0 + cy));
-        let any = false;
-        for (let s = 0; s < 9 && !any; s++) if (hitFig(F, figX(F, cx + ((s % 3) + 0.5) / 3), (cy + (((s / 3) | 0) + 0.5) / 3) * ASPECT)) any = true;
-        if (any && ok) put.clear(x0 + cx, y0 + cy, 0.8);
+    const F = curFigure(), fx = st.vx - 3, fy = st.vy - 7, baseY = st.vy + 0.6;
+    const cx0 = Math.floor(fx), cy0 = Math.floor(fy), light = [], vis = [];
+    const occ = new Uint8Array(9 * 9);
+    for (let r = 0; r < FIG_R; r++)
+      for (let c = 0; c < FIG_C; c++) {
+        if (!hitFig(F, figX(F, (c + 0.5) * FIG_SX), (r + 0.5) * FIG_SY)) continue;
+        const wx = Math.floor(fx + (c + 0.5) / 3) - cx0, wy = Math.floor(fy + (r + 0.5) / 4) - cy0;
+        occ[wy * 9 + wx] = 1;
       }
-    pendingPlayer = { F, light, vis, glow, x0, y0 };
+    for (let j = 0; j < 9; j++)
+      for (let i = 0; i < 9; i++) {
+        const z = put.z ? put.z(cx0 + i, cy0 + j) : -1e9, ok = z <= baseY;
+        vis.push(ok); light.push(put.light(cx0 + i, cy0 + j));
+        if (occ[j * 9 + i] && ok) put.clear(cx0 + i, cy0 + j, 0.82);
+      }
+    pendingPlayer = { F, light, vis, glow, fx, fy, cx0, cy0 };
   }
   function drawPlayerFine(view) {
     const Pp = pendingPlayer; pendingPlayer = null;
     if (!Pp) return;
-    const F = Pp.F, gw = CW / 3, gh = CH / 3, night = st.night, dirB = F.mirror ? 'right' : st.dir;
-    const ox = view.offX + (Pp.x0 - view.gx0) * CW, oy = view.offY + (Pp.y0 - view.gy0) * CH;
-    ctx.save();
-    ctx.font = `700 ${Math.max(5, Math.round(gh * 1.08))}px ${E.FONT}`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const F = Pp.F, gw = CW / 3, gh = CH / 4, night = st.night, dirB = F.mirror ? 'right' : st.dir;
+    const ox = view.offX + (Pp.fx - view.gx0) * CW, oy = view.offY + (Pp.fy - view.gy0) * CH;
+    const cells = [], data = figImg.data;
+    data.fill(0);
     for (let r = 0; r < FIG_R; r++)
       for (let c = 0; c < FIG_C; c++) {
-        const ci = ((r / 3) | 0) * 7 + ((c / 3) | 0);
+        const wx = Math.floor(Pp.fx + (c + 0.5) / 3) - Pp.cx0, wy = Math.floor(Pp.fy + (r + 0.5) / 4) - Pp.cy0;
+        const ci = wy * 9 + wx;
         if (!Pp.vis[ci]) continue;
-        const s = shadeFig(F, figX(F, (c + 0.5) * FIG_SX), (r + 0.5) * FIG_SY, dirB, night);
+        const s = shadeFig(F, figX(F, (c + 0.5) * FIG_SX), (r + 0.5) * FIG_SY, dirB, night, F.blink);
         if (!s) continue;
         const L = Pp.light[ci], emis = s[4];
         const lr = emis ? 1 : clamp(L[0], 0.4, 1.2), lg = emis ? 1 : clamp(L[1], 0.4, 1.15), lb = emis ? 1 : clamp(L[2], 0.45, 1.15);
-        const v = s[3], k = 0.3 + v * 0.95;
+        const v = s[3], k = 0.42 + v * 0.95;
         const R8 = Math.min(255, s[0] * k * lr * 255) | 0, G8 = Math.min(255, s[1] * k * lg * 255) | 0, B8 = Math.min(255, s[2] * k * lb * 255) | 0;
-        const x = ox + c * gw, y = oy + r * gh;
-        ctx.fillStyle = `rgb(${(R8 * 0.28) | 0},${(G8 * 0.28) | 0},${(B8 * 0.28) | 0})`;
-        ctx.fillRect(x, y, gw + 0.6, gh + 0.6);
-        const ch = RAMP[Math.max(1, Math.min(RAMP.length - 1, Math.round(Math.min(1, v) * (RAMP.length - 1))))];
-        if (emis && night > 0.4) { ctx.shadowColor = 'rgba(255,190,100,0.95)'; ctx.shadowBlur = CW * 1.2; }
-        ctx.fillStyle = `rgb(${R8},${G8},${B8})`;
-        ctx.fillText(ch, x + gw / 2, y + gh / 2);
-        if (emis) ctx.shadowBlur = 0;
+        const q = (r * FIG_C + c) * 4;
+        data[q] = R8 * 0.48; data[q + 1] = G8 * 0.48; data[q + 2] = B8 * 0.48; data[q + 3] = 240;
+        cells.push(c, r, R8, G8, B8, v, emis);
       }
+    ctx.save();
+    // cuerpo base: una imagen suave (sin bloques) del color de cada punto, oscurecida
+    figCtx.putImageData(figImg, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(figCv, 0, 0, FIG_C, FIG_R, ox, oy, FIG_C * gw, FIG_R * gh);
+    ctx.font = `700 ${Math.max(4, Math.round(gh * 1.22))}px ${E.FONT}`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (let n = 0; n < cells.length; n += 7) {
+      const c = cells[n], r = cells[n + 1], v = cells[n + 5], emis = cells[n + 6];
+      const ch = RAMP[Math.max(1, Math.min(RAMP.length - 1, Math.round(Math.min(1, v) * (RAMP.length - 1))))];
+      if (emis && night > 0.4) { ctx.shadowColor = 'rgba(255,190,100,0.95)'; ctx.shadowBlur = CW * 1.3; }
+      ctx.fillStyle = `rgb(${cells[n + 2]},${cells[n + 3]},${cells[n + 4]})`;
+      ctx.fillText(ch, ox + (c + 0.5) * gw, oy + (r + 0.5) * gh);
+      if (emis) ctx.shadowBlur = 0;
+    }
     ctx.restore();
   }
   // pixel art: el mismo cuerpo muestreado a 2×4 subpíxeles por celda, con contorno
   function drawPlayerPixel(put, glow) {
-    const F = curFigure(), sx0 = (st.x - 3) * 2, sy0 = (st.y - 7) * 4, baseY = st.y + 0.6, night = st.night;
+    const F = curFigure(), sx0 = Math.round((st.vx - 3) * 2), sy0 = Math.round((st.vy - 7) * 4), baseY = st.vy + 0.6, night = st.night;
     const W2 = 14, H2 = 32, dirB = F.mirror ? 'right' : st.dir, buf = new Array(W2 * H2);
     for (let r = 0; r < H2; r++)
-      for (let c = 0; c < W2; c++) buf[r * W2 + c] = shadeFig(F, figX(F, (c + 0.5) / 2), (r + 0.5) * ASPECT / 4, dirB, night);
+      for (let c = 0; c < W2; c++) buf[r * W2 + c] = shadeFig(F, figX(F, (c + 0.5) / 2), (r + 0.5) * ASPECT / 4, dirB, night, F.blink);
     const at = (r, c) => (r >= 0 && r < H2 && c >= 0 && c < W2 ? buf[r * W2 + c] : null);
     for (let r = -1; r <= H2; r++)
       for (let c = -1; c <= W2; c++) {
@@ -507,9 +592,9 @@
       }
   }
   function lanternPos() {
-    const F = curFigure();
-    if (!F.lamp) return { x: st.x, y: st.y - 3 };
-    return { x: st.x - 3 + figX(F, F.lamp.x) - 0.5, y: st.y - 7 + F.lamp.y / ASPECT - 0.5 };
+    const F = curFigure(), vx = st.vx === undefined ? st.x : st.vx, vy = st.vy === undefined ? st.y : st.vy;
+    if (!F.lamp) return { x: vx, y: vy - 3 };
+    return { x: vx - 3 + figX(F, F.lamp.x) - 0.5, y: vy - 7 + F.lamp.y / ASPECT - 0.5 };
   }
   function drawPlayer(put) {
     const glow = st.night > 0.4;
@@ -726,7 +811,7 @@
       const nm = (P.name || '').split(' ')[0];
       ctx.font = `600 ${Math.round(fs * 0.85)}px ${E.FONT}`;
       ctx.fillStyle = 'rgba(255,240,200,0.85)';
-      ctx.fillText(nm, (st.x + 0.5) * CW - ox, (st.y - 8.6) * CH - oy);
+      ctx.fillText(nm, (st.vx + 0.5) * CW - ox, (st.vy - 8.6) * CH - oy);
       // etiquetas de los objetos interactivos: siempre se sabe qué es cada cosa
       ctx.font = `700 ${Math.round(fs * 0.78)}px ${E.FONT}`;
       for (const o of world.objects) {
